@@ -6,6 +6,7 @@
 
 | Дата | Кейс | Вид | Область | PR |
 |---|---|---|---|---|
+| 2026-12-01 | [Координатор «Собираю отчёт» — тексты колоды по ответам PO-агентов зон, а не пересказ Jira](2026-12-01-koordinator-sobirayu-otchet.md) | feature | sprint-business | 53 |
 | 2026-11-27 | [Ваншот-качество колоды — в business.py check/apply, а не только в виджете](2026-11-27-vanshot-kachestvo-v-business-check.md) | feature | sprint-business | 51 |
 | 2026-11-18 | [Недельный снимок рисков хранит расчёт рядом с оценкой PO](2026-11-18-snimok-riskov-raschet-i-ocenka-po.md) | feature | quarter-risks | 49 |
 | 2026-11-12 | [Риски квартала и комментарии к рискам спринта учитывают рефлексию агента (team-pulse)](2026-11-12-riski-uchityvayut-refleksiyu.md) | feature | sprint-business | 42 |

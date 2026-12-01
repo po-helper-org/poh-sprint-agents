@@ -14,10 +14,14 @@
     business.py render [--output путь]       sprint-business.html из снимка, без JIRA
     business.py risk-todo [--team slug]      строки «Рисков и проблем» без свежего комментария агента
     business.py risk-put --team slug --author кто --file черновик   комментарии к ним (risk_notes.py)
+    business.py collect [--team slug] [--dry-run]   координатор «Собираю отчёт»: PO-агенты зон по A2A —
+                                             «что прошло за период» по каждому направлению (collect.py)
+    business.py answers --team slug          последние ответы экспертов — вход редактора колоды
 
 Коды выхода: 0 — успех, 1 — блок не принят, 2 — нет конфига или снимка.
 """
 import argparse
+import os
 import json
 import sys
 from pathlib import Path
@@ -508,6 +512,57 @@ def cmd_risk_put(args, cfg):
     return EXIT_OK
 
 
+def _collect_jobs(args, cfg):
+    """Команды, их направления, эксперты и периоды для координатора «Собираю отчёт»."""
+    import collect as collect_mod
+    teams = ins.load_teams(Path(args.data).resolve() if args.data else cfg.data)
+    facts = {f['slug']: f for f in ins.facts(teams, args.team)['teams']}
+    goals = read_goals(Path(cfg.business_data).parent / 'sprint-goals.json')
+    block = (current_block(cfg.business_data) or {}).get('teams') or {}
+    experts = dict(x.split('=', 1) for x in args.expert or [] if '=' in x)
+    jobs = []
+    for slug, f in facts.items():
+        dirs = collect_mod.directions(f, goals.get(slug), block.get(slug))
+        since, until = collect_mod.period(cfg.business_data, slug, args.since, args.until)
+        jobs.append(({'slug': slug, 'team': f.get('team'), 'dataHash': f.get('dataHash')}, dirs,
+                     experts.get(slug) or f'po-{slug}', since, until, (goals.get(slug) or {}).get('objectives')))
+    return collect_mod, jobs
+
+
+def cmd_collect(args, cfg):
+    """Координатор «Собираю отчёт»: спросить PO-агента каждой зоны «что прошло за период» по её направлениям."""
+    collect_mod, jobs = _collect_jobs(args, cfg)
+    if args.dry_run:
+        for team, dirs, profile, since, until, objectives in jobs:
+            print(f'=== {team["slug"]} → {profile} · направлений {len(dirs)}\n')
+            print(collect_mod.question(team.get('team') or team['slug'], team['slug'], since, until, dirs, objectives))
+            print()
+        return EXIT_OK
+    try:
+        client = collect_mod.A2A(args.a2a_url or os.environ.get('POH_A2A_URL') or collect_mod.A2A_URL,
+                                 collect_mod.load_token(args.token_file))
+    except collect_mod.CollectError as exc:
+        print(f'✗ {exc}')
+        return EXIT_CONFIG
+    docs = collect_mod.collect(client, cfg.business_data, jobs)
+    for doc in docs:
+        print(collect_mod.summary(doc))
+        if doc.get('path'):
+            print(f'  → {doc["path"]}')
+    return EXIT_OK if all(d.get('status') in ('ok', 'no_directions') for d in docs) else EXIT_ERROR
+
+
+def cmd_answers(args, cfg):
+    """Последние ответы экспертов команды — вход редактора колоды."""
+    import collect as collect_mod
+    doc = collect_mod.latest(cfg.business_data, args.team)
+    if not doc:
+        print(f'✗ ответов экспертов по {args.team} нет — сначала: business.py collect --team {args.team}')
+        return EXIT_ERROR
+    print(json.dumps(doc, ensure_ascii=False, indent=1))
+    return EXIT_OK
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Бизнес-отчёт «ФАКТ | спринт» (навык sprint-business)')
     ap.add_argument('--config', default=ins.DEFAULT_CONFIG, help=f'по умолчанию {ins.DEFAULT_CONFIG}')
@@ -542,11 +597,22 @@ def main(argv=None):
     p_put.add_argument('--team', required=True, help='slug команды')
     p_put.add_argument('--author', required=True, help='кто пишет (профиль агента)')
     p_put.add_argument('--file', required=True, help='черновик {"КЛЮЧ": "комментарий"}')
+    p_col = sub.add_parser('collect', help='координатор «Собираю отчёт»: опрос PO-агентов зон по A2A')
+    p_col.add_argument('--team', default=None, help='slug одной команды (по умолчанию все команды снимка)')
+    p_col.add_argument('--since', default=None, help='начало периода ГГГГ-ММ-ДД (по умолчанию — с прошлого ответа)')
+    p_col.add_argument('--until', default=None, help='конец периода ГГГГ-ММ-ДД (по умолчанию сегодня)')
+    p_col.add_argument('--expert', action='append', help='slug=профиль: эксперт не po-<slug>')
+    p_col.add_argument('--a2a-url', default=None, help='шлюз A2A (по умолчанию POH_A2A_URL или 127.0.0.1:9900)')
+    p_col.add_argument('--token-file', default=None, help='токен пира координатора (по умолчанию '
+                                                          '~/.config/poh-sprint-report/a2a-token)')
+    p_col.add_argument('--dry-run', action='store_true', help='только показать вопросы, без A2A')
+    p_ans = sub.add_parser('answers', help='последние ответы экспертов команды — вход редактора колоды')
+    p_ans.add_argument('--team', required=True, help='slug команды')
     args = ap.parse_args(argv)
     try:
         cfg = ins.load_config(args.config)
         return {'facts': cmd_facts, 'check': cmd_check, 'apply': cmd_apply, 'render': cmd_render,
-                'history': cmd_history, 'quality': cmd_quality,
+                'history': cmd_history, 'quality': cmd_quality, 'collect': cmd_collect, 'answers': cmd_answers,
                 'risk-todo': cmd_risk_todo, 'risk-put': cmd_risk_put}[args.cmd](args, cfg)
     except (ins.InsightsError, build_mod.BuildError, layers_mod.LayersError) as exc:
         print(f'✗ {exc}')
