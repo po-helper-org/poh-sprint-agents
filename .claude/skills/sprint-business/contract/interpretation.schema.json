@@ -1,0 +1,110 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://po-helper-org/poh-sprint-agents/sprint-business/interpretation.schema.json",
+  "title": "Слепок мнения PO: интерпретация «Итога спринта» по направлениям",
+  "description": "Файл reports/sprint-interpretation.json — слой 2 колоды «ФАКТ | спринт» (ADR 0004, docs/interpretation-layer.md). Слой 1 (данные) — снимок сборщиков и business.py facts: детерминированный, здесь не повторяется. Здесь — только мнение PO-агента о направлении: «Итог спринта» по ToneOfVoice (docs/sprint-result-tone.md), «Дальше» и формулировка эскалации, с опорой (на каких данных и памяти написано). Пишет только interpret.py put (проверка + слой в истории <файл>.versions/), руками не правится. Колода берёт «Итог спринта» отсюда; нет записи или данные эпика изменились — показывает автотекст слоя 1 с пометкой.",
+  "type": "object",
+  "required": ["version", "teams"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {"const": 1},
+    "revision": {
+      "type": "integer", "minimum": 0,
+      "description": "Версия файла, которую прочитал автор записи (ставит interpret.py put). Не трогать: по ней запись не затирает чужие правки, как у бизнес-блока (layers.py)."
+    },
+    "teams": {
+      "type": "object",
+      "description": "slug команды → её интерпретация.",
+      "additionalProperties": {"$ref": "#/definitions/team"}
+    }
+  },
+  "definitions": {
+    "team": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sprint", "directions"],
+      "properties": {
+        "sprint": {
+          "type": "string", "minLength": 1,
+          "description": "Спринт, к которому относится интерпретация (sprintName снимка). Новый спринт — новые итоги; прошлые остаются в истории версий и попадают в карточку следующего спринта как «что говорили раньше»."
+        },
+        "directions": {
+          "type": "object",
+          "description": "Ключ эпика (или no-epic) → мнение PO-агента о направлении.",
+          "propertyNames": {"pattern": "^(?:[A-Z][A-Z0-9_]*-\\d+|no-epic|TC-\\d+)$"},
+          "additionalProperties": {"$ref": "#/definitions/direction"}
+        },
+        "remarks": {
+          "type": "array",
+          "description": "Замечания PO к интерпретации (правый клик по «Итогу спринта» или панель «Интерпретация»). Замечания к данным (эпик, статус, привязка) сюда не идут — их ведёт tracker-sync в Jira.",
+          "items": {"$ref": "#/definitions/remark"}
+        }
+      }
+    },
+    "direction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["summary", "basis", "author", "at", "status"],
+      "properties": {
+        "summary": {
+          "type": "string", "minLength": 5, "maxLength": 180,
+          "description": "«Итог спринта»: по итогам спринта понятным для бизнеса языком — что сделали для направления (1–2 предложения: что изменилось для пользователя или бизнеса и на каком этапе). Без счётчиков задач, ключей Jira, жаргона трекера и времени по часам (quality.py, код tone)."
+        },
+        "next": {
+          "type": "string", "minLength": 5, "maxLength": 100,
+          "description": "«Дальше»: следующий шаг для бизнеса со сроком."
+        },
+        "escalation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["what", "who", "by"],
+          "description": "Формулировка эскалации агентом. Сам факт блокировки — в слое 1 (задачи в ожидании из Jira); здесь — что нужно и от кого. На слайде: «Блокер: <what> — ждём <who> до <by>; иначе <ifNot>».",
+          "properties": {
+            "what": {"type": "string", "minLength": 3, "maxLength": 100, "description": "Что стоит."},
+            "who": {"type": "string", "minLength": 2, "maxLength": 60, "description": "От кого ждём: человек или роль (DevOps, ИБ, PO, партнёр)."},
+            "by": {"type": "string", "minLength": 2, "maxLength": 30, "description": "К какому сроку снимут или когда эскалируем: дата ДД.ММ, день, «на синке»."},
+            "ifNot": {"type": "string", "maxLength": 100, "description": "Что сдвинется, если не снимут."},
+            "keys": {"type": "array", "items": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*-\\d+$"}, "description": "Заблокированные задачи слоя 1, к которым относится эскалация."}
+          }
+        },
+        "basis": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["epicHash", "collectedAt"],
+          "description": "На чём основано: по этому колода понимает, что данные направления изменились после записи (итог «устарел»), а PO видит, откуда взялся текст.",
+          "properties": {
+            "epicHash": {"type": "string", "pattern": "^[0-9a-f]{16,64}$", "description": "Отпечаток данных эпика в снимке (interpret.py: ключи, статусы и даты смены статуса историй и подзадач эпика спринта)."},
+            "collectedAt": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}", "description": "Когда собран снимок, по которому написано."},
+            "closed": {"type": "array", "items": {"type": "string"}, "description": "Ключи задач спринта, закрытых к моменту записи, на которые опирается итог (доказательство)."},
+            "memory": {"type": "array", "maxItems": 12, "items": {"type": "string", "maxLength": 160}, "description": "Ссылки на память, на которую опирался агент: «MEMORY.md», «po-feedback 27.11», «кортекс: CP2 …», «итог 2026Q4-S4»."},
+            "remarks": {"type": "array", "items": {"type": "string"}, "description": "id учтённых замечаний PO (team.remarks)."}
+          }
+        },
+        "author": {"type": "string", "minLength": 1, "description": "Профиль агента (po-gds) или PO."},
+        "at": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}"},
+        "status": {
+          "enum": ["published", "accepted"],
+          "description": "published — агент написал, на слайде с пометкой «мнение агента»; accepted — PO принял или написал сам: образец голоса команды для следующих итогов, агент его не переписывает без нового замечания или новых данных. «Устарел» не хранится — колода вычисляет по basis.epicHash."
+        },
+        "acceptedBy": {"type": "string", "description": "Кто принял (PO)."},
+        "acceptedAt": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}"}
+      }
+    },
+    "remark": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "epic", "text", "by", "at", "state"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^r[0-9a-f]{6,}$"},
+        "epic": {"type": "string", "description": "Направление (ключ эпика или no-epic)."},
+        "field": {"enum": ["summary", "next", "escalation"], "description": "К какому полю; нет — к итогу целиком."},
+        "text": {"type": "string", "minLength": 2, "maxLength": 600},
+        "by": {"type": "string", "description": "Кто оставил (PO, техлид)."},
+        "at": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}"},
+        "state": {"enum": ["open", "applied", "declined"], "description": "open — ждёт агента; applied — учтено (итог переписан); declined — агент не согласен, причина в reply."},
+        "reply": {"type": "string", "maxLength": 400},
+        "lesson": {"type": "string", "maxLength": 200, "description": "Урок тона для этой команды одной фразой — уходит в память агента (team-pulse po-feedback)."}
+      }
+    }
+  }
+}
