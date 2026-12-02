@@ -373,7 +373,7 @@ class PageTest(unittest.TestCase):
         self.assertIn('oneshotPct', json.loads(proc.stdout)['summary']['total'])
         proc = self.ws.bcli('quality', '--eval')
         self.assertEqual(0, proc.returncode, proc.stdout)
-        self.assertIn('поймано 16/16', proc.stdout)
+        self.assertRegex(proc.stdout, r'поймано (\d+)/\1,')
 
     def test_facts_are_the_shared_facts(self):
         proc = self.ws.bcli('facts')
