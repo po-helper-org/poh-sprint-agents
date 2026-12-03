@@ -1,0 +1,152 @@
+"""Слой 2 «Интерпретация» (interpret.py, ADR 0004): итог спринта — мнение PO-агента поверх данных.
+
+Ответ эксперта зоны переносится в слой 2 без модели-редактора и с проверками; колода показывает свежий итог с
+меткой автора, устаревший (данные эпика изменились) — не показывает; принятый PO итог агент не переписывает без
+замечания; замечание к итогу попадает в вопрос эксперту. Демо-данные, без сети.
+"""
+import json
+import re
+import sys
+import unittest
+
+import support  # noqa: F401
+from test_sprint_business import BizWorkspace, BUSINESS_DIR
+
+sys.path.insert(0, str(BUSINESS_DIR))
+import interpret as interp  # noqa: E402
+import collect as collect_mod  # noqa: E402
+
+GOOD = 'Партнёры передают заказы без ручного ввода: приём событий проверен и включён для первых клиентов.'
+BAD = '3 из 9 (33%); тест (INIT-132) закрыт, релиз сегодня 10:00'
+
+
+class InterpretTest(unittest.TestCase):
+    def setUp(self):
+        self.ws = BizWorkspace()
+        self.addCleanup(self.ws.cleanup)
+        self.team = self.ws.teams[0]
+        self.slug = self.team['slug']
+        epics = [e['epicKey'] for e in self.team['epics'] if e.get('epicKey') and e.get('stories')]
+        self.e1, self.e2 = epics[0], epics[1]
+        self.path = interp.path_for(self.ws.biz_file)
+
+    def answer(self, **dirs):
+        return {'expert': f'po-{self.slug}', 'until': '2026-12-02',
+                'directions': {k: {'happened': [{'what': 'приём событий включён', 'date': '2026-12-01',
+                                                 'source': 'daily'}], **v} for k, v in dirs.items()}}
+
+    def page_team(self):
+        return next(t for t in self.ws.page_teams_of(self.ws.biz_page) if t['slug'] == self.slug)
+
+    def test_answer_to_layer2_and_deck(self):
+        """business_effect → «Итог спринта» на колоде с меткой «мнение агента»; язык трекера не проходит."""
+        ans = self.answer(**{self.e1: {'business_effect': GOOD, 'next': {'what': 'включить всем партнёрам', 'due': '15.12'}},
+                             self.e2: {'business_effect': BAD}})
+        kept, skipped, n = interp.from_answers(self.ws.teams, self.path, self.slug, ans, 'expert-answers/x.json')
+        self.assertEqual([self.e1], kept)
+        self.assertIn(self.e2, skipped)
+        self.assertTrue(any('[tone]' in w for w in skipped[self.e2]), skipped)
+        d = interp.current(self.path)['teams'][self.slug]['directions'][self.e1]
+        self.assertEqual('published', d['status'])
+        self.assertEqual('включить всем партнёрам — до 15.12', d['next'])
+        self.assertEqual('expert-answers/x.json', d['basis']['answer'])
+        self.assertEqual(0, self.ws.bcli('render').returncode)
+        t = self.page_team()
+        self.assertEqual(GOOD, t['business']['streams'][self.e1]['done'])
+        self.assertFalse(t['business']['interpretation'][self.e1]['stale'])
+        self.assertIn('interpMark', self.ws.biz_page.read_text(encoding='utf-8'))
+
+    def test_later_po_slide_edit_wins(self):
+        """Правка PO на слайде (версия бизнес-блока с автором PO) позже итога агента — на колоде слово PO."""
+        interp.from_answers(self.ws.teams, self.path, self.slug, self.answer(**{self.e1: {'business_effect': GOOD}}))
+        doc = {'version': 1, 'author': 'PO', 'generatedAt': '2099-01-01T10:00:00+03:00',
+               'teams': {self.slug: {'dataHash': 'a' * 64, 'streams': {self.e1: {'done': 'Текст PO со слайда.'}}}}}
+        draft = self.ws.dir / 'po-edit.json'
+        draft.write_text(json.dumps(doc, ensure_ascii=False), encoding='utf-8')
+        proc = self.ws.bcli('apply', '--draft', str(draft))
+        self.assertEqual(0, proc.returncode, proc.stdout)
+        self.assertEqual('Текст PO со слайда.', self.page_team()['business']['streams'][self.e1]['done'])
+
+    def test_changed_data_marks_stale_and_falls_back_to_layer1(self):
+        interp.from_answers(self.ws.teams, self.path, self.slug, self.answer(**{self.e1: {'business_effect': GOOD}}))
+        data = json.loads(self.ws.data.read_text(encoding='utf-8'))
+        t = next(x for x in data if x['slug'] == self.slug)
+        story = next(e for e in t['epics'] if e.get('epicKey') == self.e1)['stories'][0]
+        story['statusChanged'] = '2026-09-01T10:00:00.000+0300'  # данные эпика изменились (дата смены статуса)
+        self.ws.data.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+        self.assertEqual(0, self.ws.bcli('render').returncode)
+        pt = self.page_team()
+        self.assertTrue(pt['business']['interpretation'][self.e1]['stale'])
+        self.assertNotEqual(GOOD, (pt['business'].get('streams', {}).get(self.e1) or {}).get('done'),
+                            'устаревший итог не выдаётся за текущий')
+
+    def test_accepted_is_kept_until_remark(self):
+        interp.from_answers(self.ws.teams, self.path, self.slug, self.answer(**{self.e1: {'business_effect': GOOD}}))
+        interp.accept(self.path, self.slug, self.e1)
+        other = 'Партнёры видят статус заказа в личном кабинете без звонка в поддержку.'
+        kept, skipped, _ = interp.from_answers(self.ws.teams, self.path, self.slug,
+                                               self.answer(**{self.e1: {'business_effect': other}}))
+        self.assertEqual([], kept)
+        self.assertEqual(GOOD, interp.current(self.path)['teams'][self.slug]['directions'][self.e1]['summary'])
+        interp.remark(self.path, self.slug, self.e1, 'добавь, для кого включили', 'PO')
+        kept, _, _ = interp.from_answers(self.ws.teams, self.path, self.slug,
+                                         self.answer(**{self.e1: {'business_effect': other}}))
+        self.assertEqual([self.e1], kept, 'замечание PO — повод переписать принятый итог')
+
+    def test_escalation_needs_owner_and_due(self):
+        bad = self.answer(**{self.e1: {'business_effect': GOOD, 'risk': {'what': 'нет доступа к очереди',
+                                                                         'need_from': 'кто-то', 'due': 'потом'}}})
+        kept, skipped, _ = interp.from_answers(self.ws.teams, self.path, self.slug, bad)
+        self.assertEqual([], kept)
+        self.assertTrue(any('risk_owner' in w for w in skipped[self.e1]) and any('risk_due' in w for w in skipped[self.e1]))
+        ok = self.answer(**{self.e1: {'business_effect': GOOD, 'risk': {'what': 'нет доступа к очереди',
+                                                                        'need_from': 'DevOps', 'due': '05.12'}}})
+        kept, _, _ = interp.from_answers(self.ws.teams, self.path, self.slug, ok)
+        self.assertEqual([self.e1], kept)
+        self.assertEqual(0, self.ws.bcli('render').returncode)
+        self.assertEqual('нет доступа к очереди — ждём DevOps до 05.12',
+                         self.page_team()['business']['streams'][self.e1]['blocker'])
+
+    def test_remark_and_history_reach_expert_question(self):
+        interp.from_answers(self.ws.teams, self.path, self.slug, self.answer(**{self.e1: {'business_effect': GOOD}}))
+        interp.accept(self.path, self.slug, self.e1)
+        interp.remark(self.path, self.slug, self.e1, 'не упоминай внутренние стенды', 'PO')
+        proc = self.ws.bcli('collect', '--dry-run', '--team', self.slug)
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertIn(f'говорили бизнесу', proc.stdout)
+        self.assertIn('замечание PO к итогу: «не упоминай внутренние стенды»', proc.stdout)
+        self.assertIn('образец тона', proc.stdout)
+        self.assertIn('«Итог спринта» на слайде', proc.stdout)
+
+    def test_expert_answer_tone_problems_go_to_followup(self):
+        dirs = [{'epic': self.e1}]
+        _, problems = collect_mod.validate({'directions': [{'epic': self.e1, 'business_effect': '3 из 9 (33%), в ревью',
+                                                            'happened': [{'what': 'x', 'date': '2026-12-01',
+                                                                          'source': 'daily'}]}]}, dirs)
+        self.assertTrue(any('3 из 9' in p for p in problems), problems)
+
+    def test_cli_status_and_put(self):
+        h = interp.epic_hash(self.team, self.e1)
+        draft = self.ws.dir / 'interp-draft.json'
+        draft.write_text(json.dumps({'directions': {self.e1: {
+            'summary': GOOD, 'basis': {'epicHash': h, 'collectedAt': '2026-12-02T08:30'}}}}, ensure_ascii=False),
+            encoding='utf-8')
+        proc = self.ws.bcli('interpret', 'put', '--team', self.slug, '--author', f'po-{self.slug}', '--file', str(draft))
+        self.assertEqual(0, proc.returncode, proc.stdout)
+        proc = self.ws.bcli('interpret', 'status', '--team', self.slug)
+        self.assertRegex(proc.stdout, re.escape(self.e1) + r'\s+мнение агента')
+        self.assertIn('нет итога', proc.stdout)
+
+    def test_new_sprint_starts_clean(self):
+        interp.from_answers(self.ws.teams, self.path, self.slug, self.answer(**{self.e1: {'business_effect': GOOD}}))
+        self.team['sprintName'] = 'Следующий спринт'
+        other = 'Партнёры видят статус заказа в личном кабинете без звонка в поддержку.'
+        interp.from_answers(self.ws.teams, self.path, self.slug, self.answer(**{self.e2: {'business_effect': other}}))
+        cur = interp.current(self.path)['teams'][self.slug]
+        self.assertEqual('Следующий спринт', cur['sprint'])
+        self.assertEqual([self.e2], list(cur['directions']))
+        self.assertEqual(GOOD, interp.history(self.path, self.slug, self.e1)[0]['summary'], 'прошлый итог — в истории')
+
+
+if __name__ == '__main__':
+    unittest.main()

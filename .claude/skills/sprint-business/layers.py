@@ -29,8 +29,9 @@ class LayersError(Exception):
     pass
 
 
-def flatten(doc):
-    """Документ → {путь (кортеж): значение}."""
+def flatten(doc, keyed=KEYED, nested=NESTED):
+    """Документ → {путь (кортеж): значение}. keyed/nested — поля команды с гранулярностью «ключ» и «ключ.поле»
+    (у бизнес-блока — objectives и streams/rows, у слоя интерпретации — directions)."""
     flat = {}
     for k, v in (doc or {}).items():
         if k not in META:
@@ -40,10 +41,10 @@ def flatten(doc):
             continue
         for k, v in team.items():
             base = ('teams', slug, k)
-            if k in KEYED and isinstance(v, dict):
+            if k in keyed and isinstance(v, dict):
                 for key, val in v.items():
                     flat[base + (key,)] = val
-            elif k in NESTED and isinstance(v, dict):
+            elif k in nested and isinstance(v, dict):
                 for key, fields in v.items():
                     if isinstance(fields, dict):
                         for f, val in fields.items():
@@ -78,8 +79,9 @@ def diff(new, base, teams, deletions):
 
 
 class Store:
-    def __init__(self, block):
+    def __init__(self, block, keyed=KEYED, nested=NESTED):
         self.block = Path(block)
+        self.keyed, self.nested = keyed, nested
         self.dir = self.block.parent / (self.block.stem + '.versions')
 
     def exists(self):
@@ -130,7 +132,7 @@ class Store:
         known = isinstance(rev, int) and 0 <= rev <= latest
         base_n = rev if known else latest
         base = self.fold(vs, base_n)
-        patch = diff(flatten(doc), base, set((doc.get('teams') or {})), deletions=known)
+        patch = diff(flatten(doc, self.keyed, self.nested), base, set((doc.get('teams') or {})), deletions=known)
         later = {}
         for v in vs:
             if v['n'] > base_n:
