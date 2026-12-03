@@ -64,6 +64,14 @@ GDSLV-…», внутренние имена планов и стендов, н�
 PG-подписка мастера к проверке; RC→TDS: TL-Pro проверен; 73% (27/37)». Стало: «Сайт переведён на новую базу данных
 на три четверти, остался последний этап проверки».
 
+**Слой 2 «Интерпретация» (ADR 0004, `docs/interpretation-layer.md`).** «Итог спринта», «Дальше» и эскалацию колода
+берёт из `reports/sprint-interpretation.json` — мнения PO-агента, отдельно от данных. После опроса:
+`business.py interpret from-answers --team <slug>` переносит ответ эксперта в слой 2 без редактора (`business_effect` →
+итог, `next` → «Дальше», `risk` → эскалация) с проверками тона, доказательства и эскалации; не прошедшее направление
+на колоду не идёт. `interpret status` — чьи итоги и свежи ли; `accept` — PO принял (образец тона); `remark` — замечание
+к итогу, его учтёт следующий опрос; `put --file` — запись вручную. Данные эпика изменились после итога — колода
+показывает текст из данных и метку «данные свежее итога».
+
 ### 2. Факты
 ```bash
 python3 .claude/skills/sprint-business/business.py facts
@@ -182,8 +190,10 @@ python3 .claude/skills/sprint-business/business.py apply
 
 ## Что где лежит
 ```
-business.py                      facts | check | apply | render | history | quality | collect | answers
+business.py                      facts | check | apply | render | history | quality | collect | answers | interpret
 collect.py                       координатор «Собираю отчёт»: PO-агенты зон по A2A → reports/expert-answers/
+interpret.py                     слой 2: итоги спринта — мнение PO-агентов → reports/sprint-interpretation.json (+ .versions/)
+contract/interpretation.schema.json  форма слоя 2
 quality.py                       ваншот-качество строки колоды: цель, доказательство, слоп, риск = кто · срок · влияние
 examples/quality-cases.json      регрессия: замечания PO → строка до правки + ожидаемые коды
 layers.py                        версии блока: слой = что поменял автор; итог — наложение по времени

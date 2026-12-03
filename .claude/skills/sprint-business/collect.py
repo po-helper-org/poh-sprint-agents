@@ -70,7 +70,7 @@ def directions(facts_team, goals_team, block_team=None):
     return out
 
 
-def question(team_name, slug, since, until, dirs, objectives=None):
+def question(team_name, slug, since, until, dirs, objectives=None, voice=None):
     objectives = objectives or {}
     lines = []
     for d in dirs:
@@ -78,6 +78,11 @@ def question(team_name, slug, since, until, dirs, objectives=None):
         prog = d.get('total') and f"в спринте закрыто {d['done']} из {d['total']}"
         due = d.get('due') and f"срок эпика {d['due']}"
         lines.append(f"- {d['epic']} — {d['title']}" + ''.join(f'; {x}' for x in (d['kr'], obj, prog, due) if x))
+        # слой 2 (interpret.py): что говорили бизнесу раньше и замечания PO к итогу — продолжай историю, учти замечания
+        for said in d.get('said') or []:
+            lines.append(f"    говорили бизнесу {said['at']}: «{said['summary']}»")
+        for r in d.get('remarks') or []:
+            lines.append(f"    замечание PO к итогу: «{r}» — учти в business_effect")
     return f"""Координатор «Собираю отчёт» (бизнес-отчёт спринта, /sprints → «Бизнес»). Ты — эксперт зоны {team_name}.
 
 Вопрос: что прошло за период {since} — {until} по каждому направлению твоей зоны ниже. Ответ пойдёт в отчёт для
@@ -93,10 +98,23 @@ def question(team_name, slug, since, until, dirs, objectives=None):
 - business_effect — что бизнес получил или получит, словами заказчика: без ключей задач, «RC», «MR», «релиз»,
   названий технологий и дробей вида «27/37». Пример: не «кластер web закрыт (план-011)», а «сайт переведён на
   новую базу на три четверти».
-- risk — только реальный: что мешает, от кого нужно решение, к какому сроку.
+- business_effect — это «Итог спринта» на слайде (docs/sprint-result-tone.md): по итогам спринта понятным для
+  бизнеса языком — что сделали для направления, что изменилось для пользователя или бизнеса и на каком этапе;
+  одно-два предложения, до 180 знаков; без счётчиков задач («3 из 9»), жаргона трекера (ревью, стенд, MR, QA)
+  и времени по часам. Есть «говорили бизнесу раньше» — продолжи историю («было X — теперь Y»), не повторяй.
+- next.what + next.due — «Дальше» на слайде: шаг для бизнеса и срок, вместе до 100 знаков.
+- risk — только реальный: что мешает (до 100 знаков), от кого нужно решение (человек или роль, до 60), к какому
+  сроку (дата или день, до 30).
 
-Ответь ОДНИМ JSON без пояснений по схеме (все направления из списка, team = "{slug}"):
+{_voice(voice)}Ответь ОДНИМ JSON без пояснений по схеме (все направления из списка, team = "{slug}"):
 {SCHEMA}"""
+
+
+def _voice(voice):
+    if not voice:
+        return ''
+    rows = '\n'.join(f'  «{v}»' for v in voice)
+    return f'Итоги, которые PO принял или написал сам, — образец тона для business_effect:\n{rows}\n\n'
 
 
 def followup(problems):
@@ -120,6 +138,15 @@ def extract_json(text):
     if not isinstance(doc, dict):
         raise CollectError('ответ — не JSON-объект')
     return doc
+
+
+def _tone(text):
+    """Нарушения тона «Итога спринта» (quality.py навыка); без модуля — пусто."""
+    try:
+        import quality
+    except ImportError:
+        return []
+    return quality.tone_issues(text)
 
 
 def _s(v):
@@ -156,8 +183,16 @@ def validate(doc, dirs):
             problems.append(f'{epic}: нет ни фактов, ни unknown — если за период ничего не было, так и напиши в unknown')
         if KEY.search(effect):
             problems.append(f'{epic}: в business_effect ключ задачи — опиши суть словами')
+        for frag, why in _tone(effect):
+            if not KEY.search(frag):
+                problems.append(f'{epic}: business_effect «{frag}» — {why}')
+        if len(effect) > 180:
+            problems.append(f'{epic}: business_effect длиннее 180 знаков ({len(effect)}) — на слайд не влезет')
         nxt = item.get('next') if isinstance(item.get('next'), dict) else {}
         risk = item.get('risk') if isinstance(item.get('risk'), dict) else None
+        nxt_line = _s(nxt.get('what')) + (f" — до {_s(nxt.get('due'))}" if _s(nxt.get('due')) else '')
+        if len(nxt_line) > 100:
+            problems.append(f'{epic}: next.what и next.due вместе длиннее 100 знаков ({len(nxt_line)})')
         if risk is not None:
             risk = {'what': _s(risk.get('what')), 'need_from': _s(risk.get('need_from')), 'due': _s(risk.get('due'))}
             if not risk['what']:
@@ -281,7 +316,7 @@ def collect_team(client, business_data, team, dirs, profile, since, until, objec
     if not dirs:
         doc['status'] = 'no_directions'
         return doc
-    q = question(team.get('team') or team['slug'], team['slug'], since, until, dirs, objectives)
+    q = question(team.get('team') or team['slug'], team['slug'], since, until, dirs, objectives, team.get('voice'))
     ctx = f'ctx-sprint-report-{team["slug"]}-{until}'
     try:
         text, ctx = client.ask(profile, q, ctx)
