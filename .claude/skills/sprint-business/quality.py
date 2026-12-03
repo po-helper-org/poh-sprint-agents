@@ -40,14 +40,15 @@ def is_po(author):
     a = (author or '').strip()
     return a in PO_AUTHORS or a.startswith('PO ') or a.startswith('PO:')
 STALE_DAYS = 7
-ERRORS = ('goal', 'slop', 'risk_owner', 'risk_due', 'risk_missing', 'evidence', 'autotext')
-WARNINGS = ('risk_impact', 'stale', 'risk_false', 'jargon', 'foreign', 'next_due')
+ERRORS = ('goal', 'slop', 'tone', 'risk_owner', 'risk_due', 'risk_missing', 'evidence', 'autotext')
+WARNINGS = ('risk_impact', 'stale', 'risk_false', 'jargon', 'foreign', 'next_due', 'next_tone')
 LABELS = {
     'goal': 'не та цель / без OBJ', 'slop': 'служебная метка модели', 'risk_owner': 'риск без «от кого»',
     'risk_due': 'риск без срока', 'risk_missing': 'пропущенный блокер', 'evidence': 'достижение без доказательства',
     'risk_impact': 'риск без влияния', 'stale': 'висит без движения', 'risk_false': 'блокер без опоры',
     'jargon': 'голые номера задач', 'foreign': 'задача другого эпика', 'next_due': '«Дальше» без срока',
     'autotext': 'нет текста агента',
+    'tone': '«Итог» не языком бизнеса', 'next_tone': '«Дальше» языком трекера',
 }
 
 SLOP_RE = re.compile(
@@ -77,6 +78,27 @@ CLAIM_RE = re.compile(
 NEG_CLAIM_RE = re.compile(r'не (?:начат|готов|закрыт|принят|выкачен|сделан|запущен)|не подтвержд', re.I)
 BARE_NUM_RE = re.compile(r'(?<![\w.:/%№#-])(\d{3,5})(?![\w.%:,]?\d)(?!\s*(?:%|млн|тыс|руб|₽|дн|ч\b|мин|задач|истори|заказ|билет|SP\b))')
 KEY_RE = re.compile(r'\b([A-Z][A-Z0-9_]+)-(\d+)\b')
+# «Итог спринта» — для бизнеса (docs/sprint-result-tone.md): не счётчики задач, не ключи и статусы трекера, не часы
+TONE_RULES = (
+    (re.compile(r'(?<![\d.])\d+\s*(?:из|/)\s*\d+(?![\d.])(?:\s*\(\d+\s*%\))?|\(\d+\s*%\)', re.I),
+     'счётчик задач — скажи, что получил бизнес, а не сколько задач закрыто'),
+    (re.compile(r'\b[A-Z][A-Z0-9_]+-\d+\b'), 'ключ задачи Jira — он в сайдбаре, в итоге — суть словами'),
+    (re.compile(r'(?<![\d.:])\d{1,2}:\d{2}(?![\d])'), 'время по часам — оперативка, не итог спринта'),
+    (re.compile(r'\b(?:ревью|review|MR|PR|мерж\w*|merge|деплой\w*|задеплое\w*|стенд\w*|тикет\w*|подзадач\w*|'
+                r'сабтаск\w*|бэклог\w*|backlog|скоуп\w*|scope|SP|сторипоинт\w*|In Progress|To Do|QA|CI|хотфикс\w*)\b',
+                re.I),
+     'жаргон трекера — переведи на язык результата («проверяем перед запуском», «готово к выпуску»)'),
+)
+
+
+def tone_issues(text):
+    """Нарушения тона «Итога спринта»: [(фрагмент, что не так)]."""
+    out = []
+    for rx, why in TONE_RULES:
+        m = rx.search(text or '')
+        if m:
+            out.append((m.group(0), why))
+    return out
 
 
 def _parse_dt(text):
@@ -259,6 +281,11 @@ def check_team(slug, biz, team, goals=None, authors=None, only=None):
                 other = story_epic.get(k)
                 if other and other != key:
                     row.add('foreign', f, f'{k} — задача эпика {other}, не этой строки')
+        # тон «Итога спринта» (done) — ошибка; «Дальше» — предупреждение
+        for f, code in (('done', 'tone'), ('next', 'next_tone')):
+            if f in texts and not po_field('streams', key, f) and wanted('streams', key, f):
+                for frag, why in tone_issues(texts[f]):
+                    row.add(code, f, f'«{frag}»: {why}')
         for k, r in story_texts.items():
             for f, text in r.items():
                 if isinstance(text, str) and not po_field('rows', k, f) and wanted('rows', k, f):
