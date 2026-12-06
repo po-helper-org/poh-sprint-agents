@@ -114,7 +114,7 @@ def check_direction(slug, epic, d, team, stems=None):
     if d.get('author') == PO:
         return errors
     summary = d.get('summary') or ''
-    for frag, why in quality_mod.tone_issues(summary):
+    for frag, why in quality_mod.tone_issues(summary, stems):
         errors.append(f'{where} · summary: «{frag}»: {why} [tone]')
     for f, text in (('summary', summary), ('next', d.get('next') or ''),
                     ('escalation', ' '.join(str(v) for v in (d.get('escalation') or {}).values() if isinstance(v, str)))):
