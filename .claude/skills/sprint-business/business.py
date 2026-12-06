@@ -37,6 +37,7 @@ import validate as validate_mod  # noqa: E402
 import risk_notes as notes_mod  # noqa: E402
 import layers as layers_mod  # noqa: E402
 import quality as quality_mod  # noqa: E402
+import interpret as interp_mod  # noqa: E402
 
 SCHEMA_PATH = HERE / 'contract' / 'business.schema.json'
 TEMPLATE_PATH = HERE / 'resources' / 'business_template.html'
@@ -317,6 +318,7 @@ def render(cfg, data=None, file=None, output=None):
     teams = load_snapshot(Path(data).resolve() if data else cfg.data)
     path = Path(file).resolve() if file else cfg.business_data
     attached, stale = attach(teams, current_block(path), read_goals(path.parent / 'sprint-goals.json'))
+    interpreted = interp_mod.attach(teams, interp_mod.current(interp_mod.path_for(path)), interp_mod.po_slide_edits(path))
     notes_mod.attach(teams, notes_mod.path_for(cfg.business_data))
     out = build_mod.write_page(teams, TEMPLATE_PATH, Path(output).resolve() if output else cfg.business)
     parts = [f'бизнес-отчёт из снимка: команд {len(teams)}']
@@ -324,7 +326,9 @@ def render(cfg, data=None, file=None, output=None):
         parts.append(f'цели и формулировки агента: {", ".join(attached)}')
     if stale:
         parts.append(f'тексты по прошлому снимку: {", ".join(stale)} — /sprint-business освежит')
-    if not attached and not stale:
+    if interpreted:
+        parts.append(f'итоги спринта — мнение PO-агентов (слой 2): {", ".join(interpreted)}')
+    if not attached and not stale and not interpreted:
         parts.append(f'блока агента нет ({path.name}) — текст строк из данных')
     print('   '.join(parts))
     print(f'→ {out}')
@@ -521,10 +525,17 @@ def _collect_jobs(args, cfg):
     block = (current_block(cfg.business_data) or {}).get('teams') or {}
     experts = dict(x.split('=', 1) for x in args.expert or [] if '=' in x)
     jobs = []
+    ipath = interp_mod.path_for(cfg.business_data)
+    idoc = interp_mod.current(ipath)
     for slug, f in facts.items():
         dirs = collect_mod.directions(f, goals.get(slug), block.get(slug))
+        remarks = interp_mod.open_remarks(idoc, slug)
+        for d in dirs:     # слой 2: что говорили бизнесу раньше и замечания PO к итогу — в вопрос эксперту
+            d['said'] = interp_mod.history(ipath, slug, d['epic'], 2)
+            d['remarks'] = [r['text'] for r in remarks if r.get('epic') == d['epic']]
         since, until = collect_mod.period(cfg.business_data, slug, args.since, args.until)
-        jobs.append(({'slug': slug, 'team': f.get('team'), 'dataHash': f.get('dataHash')}, dirs,
+        jobs.append(({'slug': slug, 'team': f.get('team'), 'dataHash': f.get('dataHash'),
+                      'voice': interp_mod.voice(idoc, slug)}, dirs,
                      experts.get(slug) or f'po-{slug}', since, until, (goals.get(slug) or {}).get('objectives')))
     return collect_mod, jobs
 
@@ -535,7 +546,8 @@ def cmd_collect(args, cfg):
     if args.dry_run:
         for team, dirs, profile, since, until, objectives in jobs:
             print(f'=== {team["slug"]} → {profile} · направлений {len(dirs)}\n')
-            print(collect_mod.question(team.get('team') or team['slug'], team['slug'], since, until, dirs, objectives))
+            print(collect_mod.question(team.get('team') or team['slug'], team['slug'], since, until, dirs, objectives,
+                                       team.get('voice')))
             print()
         return EXIT_OK
     try:
@@ -550,6 +562,61 @@ def cmd_collect(args, cfg):
         if doc.get('path'):
             print(f'  → {doc["path"]}')
     return EXIT_OK if all(d.get('status') in ('ok', 'no_directions') for d in docs) else EXIT_ERROR
+
+
+def cmd_interpret(args, cfg):
+    """Слой 2 «Интерпретация» (interpret.py): итоги спринта — мнение PO-агентов, отдельно от данных."""
+    teams = ins.load_teams(Path(args.data).resolve() if args.data else cfg.data)
+    path = interp_mod.path_for(cfg.business_data)
+    try:
+        if args.action == 'status':
+            for r in interp_mod.status_rows([t for t in teams if not args.team or t['slug'] == args.team],
+                                            interp_mod.current(path)):
+                print(f"{r['team']:<12} {r['epic']:<14} {r['state']:<28} {r.get('author') or '':<14} {r.get('summary') or ''}")
+            return EXIT_OK
+        if not args.team:
+            print('✗ нужна --team')
+            return EXIT_ERROR
+        if args.action == 'from-answers':
+            import collect as collect_mod
+            ans = collect_mod.latest(cfg.business_data, args.team)
+            if not ans:
+                print(f'✗ ответов эксперта по {args.team} нет — сначала: business.py collect --team {args.team}')
+                return EXIT_ERROR
+            ref = f"{collect_mod.ANSWERS_DIR}/{args.team}/{ans.get('until')}.json"
+            kept, skipped, n = interp_mod.from_answers(teams, path, args.team, ans, ref)
+            for epic, why in skipped.items():
+                for w in why:
+                    print(f'✗ {epic}: {w}')
+            print(f'итоги из ответа {ans.get("expert")} ({ans.get("until")}): записано {len(kept)}, '
+                  f'пропущено {len(skipped)}' + (f' → версия v{n:04d}' if n else ''))
+            if kept:
+                render(cfg, args.data, None, None)
+            return EXIT_OK if kept or not skipped else EXIT_ERROR
+        if args.action == 'put':
+            draft = json.loads(Path(args.file).read_text(encoding='utf-8'))
+            errors, warnings, n = interp_mod.write(teams, path, args.team, draft.get('directions') or {},
+                                                   args.author, draft.get('remarks'))
+            _report(errors, warnings)
+            if errors:
+                print(f'итоги не приняты: ошибок {len(errors)}. Поправьте {args.file} и повторите.')
+                return EXIT_ERROR
+            print(f'итоги записаны → версия v{n:04d}')
+            return render(cfg, args.data, None, None)
+        if args.action == 'accept':
+            n = interp_mod.accept(path, args.team, args.epic, args.author or interp_mod.PO)
+            print(f'итог {args.epic} принят → версия v{n:04d}')
+            return render(cfg, args.data, None, None)
+        if args.action == 'remark':
+            team = next((t for t in teams if t['slug'] == args.team), {})
+            rid = interp_mod.remark(path, args.team, args.epic, args.text, args.author or interp_mod.PO,
+                                    args.field, sprint=team.get('sprintName') or '')
+            print(f'замечание {rid} к итогу {args.epic} записано — учтёт следующий опрос эксперта')
+            return EXIT_OK
+    except (interp_mod.InterpretError, ValueError, OSError) as exc:
+        print(f'✗ {exc}')
+        return EXIT_ERROR
+    return EXIT_ERROR
 
 
 def cmd_answers(args, cfg):
@@ -587,6 +654,14 @@ def main(argv=None):
     p_q.add_argument('--json', action='store_true', help='JSON: метрика и замечания')
     p_q.add_argument('--errors', action='store_true', help='только ошибки')
     p_q.add_argument('--eval', action='store_true', help='регрессия на кейсах из замечаний PO')
+    p_int = sub.add_parser('interpret', help='слой 2: итоги спринта — мнение PO-агентов (interpret.py)')
+    p_int.add_argument('action', choices=('status', 'from-answers', 'put', 'accept', 'remark'))
+    p_int.add_argument('--team', default=None, help='slug команды')
+    p_int.add_argument('--epic', default=None, help='направление (ключ эпика или no-epic)')
+    p_int.add_argument('--file', default=None, help='put: черновик {"directions": {...}, "remarks": [...]}')
+    p_int.add_argument('--author', default=None, help='кто пишет (профиль агента; PO — правка PO)')
+    p_int.add_argument('--text', default=None, help='remark: текст замечания к итогу')
+    p_int.add_argument('--field', default=None, choices=('summary', 'next', 'escalation'))
     p_hist = sub.add_parser('history', help='версии бизнес-блока: кто, когда, что поменял')
     p_hist.add_argument('--file', default=None, help='бизнес-блок (по умолчанию business_data конфига)')
     p_hist.add_argument('--last', type=int, default=20, help='сколько последних версий')
@@ -612,7 +687,7 @@ def main(argv=None):
     try:
         cfg = ins.load_config(args.config)
         return {'facts': cmd_facts, 'check': cmd_check, 'apply': cmd_apply, 'render': cmd_render,
-                'history': cmd_history, 'quality': cmd_quality, 'collect': cmd_collect, 'answers': cmd_answers,
+                'history': cmd_history, 'quality': cmd_quality, 'interpret': cmd_interpret, 'collect': cmd_collect, 'answers': cmd_answers,
                 'risk-todo': cmd_risk_todo, 'risk-put': cmd_risk_put}[args.cmd](args, cfg)
     except (ins.InsightsError, build_mod.BuildError, layers_mod.LayersError) as exc:
         print(f'✗ {exc}')

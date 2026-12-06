@@ -7,6 +7,14 @@
 
 ## Как устроено
 
+**Уточнение 03.12 (PR 1):** мнение PO-агента уже собирает координатор «Собираю отчёт» (`collect.py`, PR #53):
+эксперт зоны — PO-агент — отвечает по каждому направлению из своей памяти (дейли, встречи, рефлексии, замечания PO):
+`business_effect`, `next {what, due}`, `risk {what, need_from, due}`. Отдельная «карточка с памятью» не нужна —
+память у эксперта своя. Слой 2 наполняется из этого ответа **без модели-редактора**: `business.py interpret
+from-answers` — `business_effect` → «Итог спринта», `next` → «Дальше», `risk` → эскалация, с проверками. В вопрос
+эксперту добавлены ToneOfVoice, «что говорили бизнесу раньше» (история слоя 2), итоги, принятые PO (образец тона),
+и открытые замечания PO к итогу; `collect.validate` проверяет тон и длины — эксперт правит в том же разговоре.
+
 ```
 слой 1 (как сейчас)                                    слой 2 (новый)
 сборщики Jira → снимок → business.py facts ──┐
@@ -75,9 +83,9 @@
 
 | # | Репо | Что | Риск | Видно владельцу |
 |---|---|---|---|---|
-| 1 | poh-sprint-agents | `interpretation.schema.json`, `interpret.py` (cards, put, accept, remark, status), layers.py обобщён, проверки `quality.py` (tone и др., ветка `feat/sprint-result-tone`), `business.py render` читает слой 2; тесты, SKILL.md, этот документ | нет: без файла слоя 2 колода как сейчас | ничего (подготовка) |
+| 1 | poh-sprint-agents | `interpret.py` (from-answers, put, accept, remark, status, история и образцы тона), layers.py обобщён, `business.py interpret …`, колода читает слой 2 и показывает метку итога; вопрос эксперту (`collect.py`) — ToneOfVoice, история, образцы, замечания; проверка тона в ответе | нет: без файла слоя 2 колода как сейчас | ничего (подготовка) |
 | 2 | poh-sprint-agents | `interpret.py migrate`: `streams.*.done/next/blocker` → слой 2 первой версией (автор — прежний, status published) | обратимо: файл можно удалить | колода та же, на итогах — метки автора |
-| 3 | poh-widget-call-reflection | `agent-reflection interpret <team>`, инструкция по ToneOfVoice, cron `sprint-interpret-<team>` (deploy/agents_setup.py), рефлексия без `streams.*.done` | тексты агента меняются на слайдах | новые «Итоги спринта» по утрам |
+| 3 | poh-widget-sprint-business + poh-widget-call-reflection | таймер: `business.py collect` → `interpret from-answers` по командам после утреннего сбора (только изменившиеся направления); токен пира A2A координатора; рефлексия больше не пишет `streams.*.done/next/blocker` | тексты агента меняются на слайдах | новые «Итоги спринта» по утрам |
 | 4 | poh-widget-sprint-business | API `/business/api/interpretation` (get, rewrite, accept, remark), правый клик «Замечание к итогу» в колоде, «Промт агенту» — только замечания к данным | нет nginx/гейта: под общей `location /business/api/` | замечания к итогу |
 | 5 | poh-widget-sprint-observe (оболочка `/sprints/`) | кнопка «Интерпретация» слева от «ИИ-агент», панель | нужен доступ к репо | кнопка и панель |
 | 6 | poh-sprint-agent | маршрут: замечание к «Итогу спринта» → шаг «Интерпретация», к эпику/задаче → tracker-sync | нужен доступ к репо | разводка замечаний |

@@ -1,0 +1,395 @@
+"""Слой 2 колоды «ФАКТ | спринт»: слепок мнения PO-агента по направлениям (ADR 0004, docs/interpretation-layer.md).
+
+Слой 1 — данные (снимок сборщиков, business.py facts, карта целей) — детерминированный и здесь не меняется.
+Слой 2 — `reports/sprint-interpretation.json` (contract/interpretation.schema.json): по направлению «Итог спринта»
+по ToneOfVoice (docs/sprint-result-tone.md), «Дальше», формулировка эскалации и опора — на каких данных и чьём
+ответе он написан. Пишется только здесь, с проверками, слоем в истории версий (layers.py).
+
+Источник мнения — ответ PO-агента зоны на вопрос координатора (collect.py): эксперт отвечает из своей памяти
+(дейли, встречи, рефлексии, замечания PO). `from_answers` переносит ответ в слой 2 без модели-редактора:
+business_effect → «Итог спринта», next → «Дальше», risk → эскалация. Направление, которое не прошло проверки,
+на колоду не идёт — остаётся прежний итог или автотекст слоя 1.
+
+Колода (business.py render) берёт «Итог спринта» отсюда, пока данные эпика не изменились после записи
+(basis.epicHash); иначе — текст слоя 1 и пометка «данные свежее итога».
+
+Только stdlib, Python 3.9+.
+"""
+import hashlib
+import json
+import sys
+import uuid
+from datetime import datetime
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / 'sprint-insights'))
+import insights as ins  # noqa: E402,F401  — ставит пути runner (schema)
+import schema as schema_mod  # noqa: E402
+import layers as layers_mod  # noqa: E402
+import quality as quality_mod  # noqa: E402
+
+FILE = 'sprint-interpretation.json'
+SCHEMA_PATH = HERE / 'contract' / 'interpretation.schema.json'
+NO_EPIC = 'no-epic'
+KEYED, NESTED = (), ('directions',)
+PO = 'PO'
+
+
+class InterpretError(Exception):
+    pass
+
+
+def path_for(business_data):
+    return Path(business_data).parent / FILE
+
+
+def store(path):
+    return layers_mod.Store(path, keyed=KEYED, nested=NESTED)
+
+
+def current(path):
+    """Итог истории версий слоя 2 (или сам файл, или пустой документ)."""
+    st = store(path)
+    if st.exists():
+        return st.materialize() or {'version': 1, 'teams': {}}
+    try:
+        return json.loads(Path(path).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {'version': 1, 'teams': {}}
+
+
+def _now():
+    return datetime.now().astimezone().isoformat(timespec='seconds')
+
+
+def _epic_stories(team, epic):
+    for e in team.get('epics') or []:
+        if (e.get('epicKey') or NO_EPIC) == epic:
+            return e.get('stories') or []
+    return None
+
+
+def epic_hash(team, epic):
+    """Отпечаток данных направления в снимке: ключи, статусы и даты смены статуса историй и подзадач спринта.
+    Изменился — итог агента написан по другим данным («данные свежее итога»). Нет эпика в спринте — None."""
+    stories = _epic_stories(team, epic)
+    if stories is None:
+        return None
+    rows = sorted([s.get('key'), s.get('status'), s.get('statusChanged'),
+                   sorted([x.get('key'), x.get('status')] for x in s.get('subtasks') or [])] for s in stories)
+    return hashlib.sha256(json.dumps(rows, ensure_ascii=False).encode('utf-8')).hexdigest()[:16]
+
+
+def sprint_epics(team):
+    return [e.get('epicKey') or NO_EPIC for e in team.get('epics') or [] if e.get('stories')]
+
+
+def closed_keys(team, epic):
+    out = []
+    for s in _epic_stories(team, epic) or []:
+        if quality_mod._bucket(s.get('status'), team.get('statusMap'), s.get('category')) == 'done':
+            out.append(s['key'])
+    return out
+
+
+def escalation_text(esc):
+    """Эскалация слоя 2 → строка «Блокер» ячейки колоды."""
+    if not esc:
+        return ''
+    text = f"{esc['what']} — ждём {esc['who']} до {esc['by']}"
+    return text + (f"; иначе {esc['ifNot']}" if esc.get('ifNot') else '')
+
+
+# ------------------------------------------------------------------ проверка записи
+
+def check_direction(slug, epic, d, team, stems=None):
+    """Ошибки одной записи направления (кроме схемы). Слова PO не проверяются на тон."""
+    errors = []
+    where = f'[{slug}] {epic}'
+    if epic not in sprint_epics(team):
+        return [f'{where}: направления нет в спринте команды']
+    if (d.get('basis') or {}).get('epicHash') != epic_hash(team, epic):
+        errors.append(f'{where}: данные направления изменились (basis.epicHash) — перечитай факты и перепиши итог')
+    if d.get('author') == PO:
+        return errors
+    summary = d.get('summary') or ''
+    for frag, why in quality_mod.tone_issues(summary):
+        errors.append(f'{where} · summary: «{frag}»: {why} [tone]')
+    for f, text in (('summary', summary), ('next', d.get('next') or ''),
+                    ('escalation', ' '.join(str(v) for v in (d.get('escalation') or {}).values() if isinstance(v, str)))):
+        m = quality_mod.SLOP_RE.search(text)
+        if m:
+            errors.append(f'{where} · {f}: служебная метка «{m.group(0)}» [slop]')
+    claim = quality_mod.CLAIM_RE.search(summary)
+    if claim and not quality_mod.NEG_CLAIM_RE.search(summary[:claim.end() + 15]) \
+            and not closed_keys(team, epic) and not (d.get('basis') or {}).get('closed'):
+        errors.append(f'{where} · summary: «{claim.group(0)}» — в спринте направления нет закрытых задач; '
+                      f'итог — о том, что подготовлено, или опора basis.closed [evidence]')
+    esc = d.get('escalation')
+    if esc:
+        if not quality_mod.has_owner(esc.get('who') or '', stems or set()):
+            errors.append(f'{where} · escalation.who: «{esc.get("who")}» — не человек и не роль [risk_owner]')
+        if not quality_mod.has_due(esc.get('by') or ''):
+            errors.append(f'{where} · escalation.by: «{esc.get("by")}» — не срок (дата, день, «на синке») [risk_due]')
+    return errors
+
+
+def _stems(team):
+    names = set()
+    for e in team.get('epics') or []:
+        for s in e.get('stories') or []:
+            names.add(s.get('assignee') or '')
+    return quality_mod._stems(names)
+
+
+def validate_doc(doc):
+    root = schema_mod.load_schema(SCHEMA_PATH)
+    return [f'схема: {e.path}: {e.message}' for e in schema_mod.validate(doc, root, root)]
+
+
+# ------------------------------------------------------------------ запись
+
+def write(teams, path, slug, entries, author, remark_updates=None, now=None):
+    """Записать направления команды. entries: {эпик: {summary, next?, escalation?, basis{…}}}.
+    → (ошибки, предупреждения, номер версии). Всё или ничего."""
+    by_slug = {t['slug']: t for t in teams}
+    team = by_slug.get(slug)
+    if team is None:
+        return [f'[{slug}] такой команды нет в снимке'], [], None
+    now = now or _now()
+    st = store(path)
+    with st.lock():
+        doc = current(path)
+        doc.setdefault('teams', {})
+        cur = doc['teams'].get(slug) or {}
+        sprint = team.get('sprintName') or ''
+        if cur.get('sprint') != sprint:            # новый спринт — новые итоги; прошлые остаются в истории
+            cur = {'sprint': sprint, 'directions': {},
+                   'remarks': [r for r in cur.get('remarks') or [] if r.get('state') == 'open']}
+        cur.setdefault('directions', {})
+        remarks = cur.get('remarks') or []
+        open_for = {r['epic'] for r in remarks if r.get('state') == 'open'}
+        errors, warnings, stems = [], [], _stems(team)
+        for epic, d in (entries or {}).items():
+            d = dict(d)
+            d.setdefault('basis', {})
+            d['author'] = d.get('author') or author
+            d['at'] = d.get('at') or now
+            if author == PO or d['author'] == PO:
+                d['author'], d['status'] = PO, 'accepted'
+                d['acceptedBy'], d['acceptedAt'] = PO, now
+            else:
+                d['status'] = 'published'
+                d.pop('acceptedBy', None)
+                d.pop('acceptedAt', None)
+            old = cur['directions'].get(epic) or {}
+            if old.get('status') == 'accepted' and d['author'] != PO \
+                    and (old.get('basis') or {}).get('epicHash') == epic_hash(team, epic) and epic not in open_for:
+                warnings.append(f'[{slug}] {epic}: итог принят PO, данные и замечаний нет — не переписан')
+                continue
+            errs = check_direction(slug, epic, d, team, stems)
+            if errs:
+                errors += errs
+                continue
+            cur['directions'][epic] = d
+        for upd in remark_updates or []:
+            r = next((x for x in remarks if x.get('id') == upd.get('id')), None)
+            if r is None:
+                errors.append(f'[{slug}] замечания {upd.get("id")} нет')
+                continue
+            for k in ('state', 'reply', 'lesson'):
+                if upd.get(k):
+                    r[k] = upd[k]
+        if errors:
+            return errors, warnings, None
+        cur['remarks'] = remarks
+        if not cur['remarks']:
+            cur.pop('remarks')
+        doc['teams'][slug] = cur
+        doc = {'version': 1, 'revision': doc.get('revision') or 0, 'teams': doc['teams']}
+        errs = validate_doc(doc)
+        if errs:
+            return errs, warnings, None
+        patch, _, _, base_n, _ = st.plan(doc)
+        n = st.record(patch, base_n, author, now)
+        st.write_block(st.materialize())
+        return [], warnings, n
+
+
+def from_answers(teams, path, slug, answer, answer_ref=''):
+    """Ответ эксперта зоны (collect.py) → записи слоя 2. Направление, не прошедшее проверки, пропускается.
+    → (записано: [эпик], пропущено: {эпик: [причины]}, номер версии)."""
+    team = next((t for t in teams if t['slug'] == slug), None)
+    if team is None or not answer:
+        return [], {}, None
+    expert = answer.get('expert') or 'агент'
+    entries, skipped = {}, {}
+    for epic, a in (answer.get('directions') or {}).items():
+        if a.get('stale'):
+            skipped[epic] = [f'ответ эксперта прошлый (от {a["stale"]}) — не переносим как новый итог']
+            continue
+        effect = (a.get('business_effect') or '').strip()
+        if not effect:
+            skipped[epic] = ['нет business_effect']
+            continue
+        d = {'summary': effect, 'author': expert,
+             'basis': {'epicHash': epic_hash(team, epic) or '0' * 16,
+                       'collectedAt': ((team.get('_meta') or {}).get('collectedAt') or _now())[:19],
+                       'closed': closed_keys(team, epic),
+                       'memory': [f"{h.get('date', '')} {h.get('source', '')}: {h.get('what', '')}"[:160]
+                                  for h in (a.get('happened') or [])][:12]}}
+        if answer_ref:
+            d['basis']['answer'] = answer_ref
+        nxt = a.get('next') or {}
+        if nxt.get('what'):
+            d['next'] = nxt['what'] + (f" — до {nxt['due']}" if nxt.get('due') else '')
+        risk = a.get('risk')
+        if risk and risk.get('what'):
+            d['escalation'] = {'what': risk['what'], 'who': risk.get('need_from') or '', 'by': risk.get('due') or ''}
+        errs = check_direction(slug, epic, d, team, _stems(team))
+        for f, lim in (('summary', 180), ('next', 100)):
+            if len(d.get(f) or '') > lim:
+                errs.append(f'{f}: длиннее {lim} знаков ({len(d[f])})')
+        for f, lim in (('what', 100), ('who', 60), ('by', 30)):
+            if len((d.get('escalation') or {}).get(f) or '') > lim:
+                errs.append(f'escalation.{f}: длиннее {lim} знаков')
+        if errs:
+            skipped[epic] = errs
+            continue
+        entries[epic] = d
+    if not entries:
+        return [], skipped, None
+    errors, warnings, n = write(teams, path, slug, entries, expert)
+    if errors:
+        for e in errors:
+            skipped.setdefault('*', []).append(e)
+        return [], skipped, None
+    kept = [e for e in entries if not any(e in w for w in warnings)]
+    for w in warnings:
+        skipped.setdefault(w.split(']')[1].split(':')[0].strip(), []).append(w)
+    return kept, skipped, n
+
+
+def accept(path, slug, epic, by=PO, now=None):
+    """PO принял итог: образец голоса команды, агент его не переписывает без замечания или новых данных."""
+    st = store(path)
+    with st.lock():
+        doc = current(path)
+        d = ((doc.get('teams') or {}).get(slug) or {}).get('directions', {}).get(epic)
+        if not d:
+            raise InterpretError(f'[{slug}] {epic}: итога нет — принимать нечего')
+        d.update(status='accepted', acceptedBy=by, acceptedAt=now or _now())
+        doc = {'version': 1, 'revision': doc.get('revision') or 0, 'teams': doc['teams']}
+        patch, _, _, base_n, _ = st.plan(doc)
+        n = st.record(patch, base_n, by, now)
+        st.write_block(st.materialize())
+        return n
+
+
+def remark(path, slug, epic, text, by, field=None, now=None, sprint=''):
+    """Замечание PO к итогу направления → team.remarks (open): следующий опрос эксперта его учтёт."""
+    st = store(path)
+    with st.lock():
+        doc = current(path)
+        doc.setdefault('teams', {})
+        cur = doc['teams'].setdefault(slug, {'sprint': sprint, 'directions': {}})
+        r = {'id': 'r' + uuid.uuid4().hex[:8], 'epic': epic, 'text': text.strip(), 'by': by,
+             'at': now or _now(), 'state': 'open'}
+        if field:
+            r['field'] = field
+        cur.setdefault('remarks', []).append(r)
+        doc = {'version': 1, 'revision': doc.get('revision') or 0, 'teams': doc['teams']}
+        errs = validate_doc(doc)
+        if errs:
+            raise InterpretError('; '.join(errs))
+        patch, _, _, base_n, _ = st.plan(doc)
+        st.record(patch, base_n, by, now)
+        st.write_block(st.materialize())
+        return r['id']
+
+
+# ------------------------------------------------------------------ для колоды и вопроса эксперту
+
+def po_slide_edits(block_path):
+    """Правки PO на слайде в бизнес-блоке (версии с автором PO): {(slug, эпик, поле): когда}."""
+    out = {}
+    for v in layers_mod.Store(block_path).versions():
+        if not quality_mod.is_po(v.get('author')):
+            continue
+        for p, _ in v.get('patch') or ():
+            if len(p) == 5 and p[0] == 'teams' and p[2] == 'streams':
+                out[(p[1], p[3], p[4])] = v.get('at') or ''
+    return out
+
+
+def attach(teams, doc, po_edits=None):
+    """Слой 2 → поля business команд снимка: свежий итог заменяет текст строки, у каждой строки — метка
+    (автор, дата, принят ли PO, устарел ли). Устаревший итог текст не заменяет: показывается слой 1.
+    Правка PO на слайде позже итога агента (po_edits) остаётся: слова PO — достоверный источник."""
+    po_edits = po_edits or {}
+    used = []
+    for team in teams:
+        cur = ((doc or {}).get('teams') or {}).get(team['slug']) or {}
+        dirs = cur.get('directions') or {}
+        if not dirs or cur.get('sprint') not in (None, '', team.get('sprintName')):
+            continue
+        biz = team.setdefault('business', {})
+        streams = biz.setdefault('streams', {})
+        marks = biz.setdefault('interpretation', {})
+        for epic, d in dirs.items():
+            h = epic_hash(team, epic)
+            if h is None:
+                continue
+            fresh = (d.get('basis') or {}).get('epicHash') == h
+            marks[epic] = {'author': d.get('author'), 'at': (d.get('at') or '')[:10], 'status': d.get('status'),
+                           'stale': not fresh}
+            if not fresh:
+                continue
+            st = streams.setdefault(epic, {})
+            at = d.get('at') or ''
+            for field, value in (('done', d['summary']), ('next', d.get('next')),
+                                 ('blocker', escalation_text(d.get('escalation')))):
+                if value and po_edits.get((team['slug'], epic, field), '') <= at:
+                    st[field] = value
+        used.append(team['slug'])
+    return used
+
+
+def history(path, slug, epic, limit=3):
+    """Что говорили бизнесу по направлению раньше: разные итоги из истории версий, новые сначала."""
+    out, seen = [], set()
+    for v in reversed(store(path).versions()):
+        for p, val in v.get('patch') or ():
+            if list(p[:2]) == ['teams', slug] and len(p) >= 5 and p[2] == 'directions' and p[3] == epic \
+                    and p[4] == 'summary' and val and val not in seen:
+                seen.add(val)
+                out.append({'at': (v.get('at') or '')[:10], 'author': v.get('author'), 'summary': val})
+    return out[:limit]
+
+
+def voice(doc, slug, limit=3):
+    """Итоги, принятые или написанные PO, — образец голоса команды для эксперта."""
+    dirs = (((doc or {}).get('teams') or {}).get(slug) or {}).get('directions') or {}
+    return [d['summary'] for d in dirs.values() if d.get('status') == 'accepted'][:limit]
+
+
+def open_remarks(doc, slug):
+    return [r for r in (((doc or {}).get('teams') or {}).get(slug) or {}).get('remarks') or [] if r.get('state') == 'open']
+
+
+def status_rows(teams, doc):
+    rows = []
+    for team in teams:
+        cur = ((doc or {}).get('teams') or {}).get(team['slug']) or {}
+        dirs = cur.get('directions') or {}
+        for epic in sprint_epics(team):
+            d = dirs.get(epic)
+            if not d:
+                rows.append({'team': team['slug'], 'epic': epic, 'state': 'нет итога'})
+                continue
+            fresh = (d.get('basis') or {}).get('epicHash') == epic_hash(team, epic)
+            rows.append({'team': team['slug'], 'epic': epic, 'author': d.get('author'), 'at': (d.get('at') or '')[:16],
+                         'state': ('принят PO' if d.get('status') == 'accepted' else 'мнение агента')
+                                  + ('' if fresh else ' · данные свежее'), 'summary': d.get('summary')})
+    return rows

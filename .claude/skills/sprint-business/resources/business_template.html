@@ -81,6 +81,10 @@
   table.rep .ln, .kr-detail .ln { color: inherit; }
   /* «Дальше:» / «Блокер:» — обычный текст в строку, как в отчётной колоде */
   .lbl { display: inline; font: inherit; color: inherit; }
+  /* слой 2 (interpret.py): чей итог спринта и свежий ли он — мелко, под текстом ячейки */
+  .interp-mark { font-size: 11px; color: #6b7280; }
+  .interp-mark.stale { color: #b45309; }
+  @media print { .interp-mark { display: none; } }
   /* сайдбар KR: два столбца */
   .panel-stack.wide { width: min(1240px, 96vw); }
   .stack-head { padding: 14px 24px 12px; }
@@ -1026,6 +1030,14 @@
     { id: 'blocked', color: 'var(--c-blocked)', label: 'в блоке' },
     { id: 'open', color: '#d1d5db', label: 'не начато' }
   ];
+  // слой 2: итог спринта — мнение PO-агента (interpret.py) — метка автора, принятия PO и свежести данных
+  function interpMark(t, key) {
+    var m = (biz(t).interpretation || {})[key];
+    if (!m) return '';
+    var dm = (m.at || '').slice(8, 10) + '.' + (m.at || '').slice(5, 7);
+    if (m.stale) return '<div class="interp-mark stale" title="Данные направления изменились после итога агента — текст выше из данных">данные свежее итога · ' + esc(m.author || '') + ' · ' + esc(dm) + '</div>';
+    return '<div class="interp-mark">' + (m.status === 'accepted' ? 'принято PO' : 'мнение агента · ' + esc(m.author || '')) + ' · ' + esc(dm) + '</div>';
+  }
   function epicRow(t, s) {
     var e = s.epic, key = e.epicKey || NO_EPIC, id = 'e' + Object.keys(deckRefs).length;
     deckRefs[id] = { team: t, epic: e, stream: s };
@@ -1042,7 +1054,8 @@
       // одна гарнитура и один кегль: итог, «Дальше:», «Блокер:» — обычный текст в строку
       '<td class="sum">' + ed('sdone:' + t.slug + ':' + key, s.text.done, 'div') +
         (s.text.next ? '<div class="ln"><span class="lbl">Дальше:</span> ' + ed('snext:' + t.slug + ':' + key, s.text.next, 'span') + '</div>' : '') +
-        (s.text.blocker ? '<div class="ln ln-blk"><span class="lbl">Блокер:</span> ' + ed('sblk:' + t.slug + ':' + key, s.text.blocker) + '</div>' : '') + '</td>' +
+        (s.text.blocker ? '<div class="ln ln-blk"><span class="lbl">Блокер:</span> ' + ed('sblk:' + t.slug + ':' + key, s.text.blocker) + '</div>' : '') +
+        interpMark(t, key) + '</td>' +
       '<td class="result"><span>' + s.pct + '%</span>' + (s.byPo ? '<small class="res-po"> оценка PO</small>' : '') +
         '<div class="res-bar" title="' + esc(tip) + '">' + bar + '</div>' +
         (s.showBlk ? '<button type="button" class="blk-badge" data-blk="' + id + '" title="' +
