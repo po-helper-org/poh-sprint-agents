@@ -527,8 +527,13 @@ def _collect_jobs(args, cfg):
     jobs = []
     ipath = interp_mod.path_for(cfg.business_data)
     idoc = interp_mod.current(ipath)
+    snap = {t['slug']: t for t in teams}
     for slug, f in facts.items():
         dirs = collect_mod.directions(f, goals.get(slug), block.get(slug))
+        if getattr(args, 'changed', False):   # только где итога нет, данные изменились или есть замечание PO
+            dirs = [d for d in dirs if interp_mod.needs_update(snap[slug], idoc, d['epic'])]
+            if not dirs:
+                continue
         remarks = interp_mod.open_remarks(idoc, slug)
         for d in dirs:     # слой 2: что говорили бизнесу раньше и замечания PO к итогу — в вопрос эксперту
             d['said'] = interp_mod.history(ipath, slug, d['epic'], 2)
@@ -550,6 +555,9 @@ def cmd_collect(args, cfg):
                                        team.get('voice')))
             print()
         return EXIT_OK
+    if not jobs:
+        print('спрашивать некого: итоги свежие, замечаний к итогам нет')
+        return EXIT_OK
     try:
         client = collect_mod.A2A(args.a2a_url or os.environ.get('POH_A2A_URL') or collect_mod.A2A_URL,
                                  collect_mod.load_token(args.token_file))
@@ -557,10 +565,21 @@ def cmd_collect(args, cfg):
         print(f'✗ {exc}')
         return EXIT_CONFIG
     docs = collect_mod.collect(client, cfg.business_data, jobs)
+    teams = ins.load_teams(Path(args.data).resolve() if args.data else cfg.data) if args.apply else []
+    applied = False
     for doc in docs:
         print(collect_mod.summary(doc))
         if doc.get('path'):
             print(f'  → {doc["path"]}')
+        if args.apply and doc.get('status') in ('ok', 'partial') and doc.get('directions'):
+            ref = f"{collect_mod.ANSWERS_DIR}/{doc['team']}/{doc['until']}.json"
+            kept, skipped, n = interp_mod.from_answers(teams, interp_mod.path_for(cfg.business_data), doc['team'], doc, ref)
+            print(f'  слой 2: записано {len(kept)}, не принято {len(skipped)}' + (f' → версия v{n:04d}' if n else ''))
+            for epic, why in skipped.items():
+                print(f'    ✗ {epic}: {why[0]}')
+            applied = applied or bool(kept)
+    if applied:
+        render(cfg, args.data, None, None)
     return EXIT_OK if all(d.get('status') in ('ok', 'no_directions') for d in docs) else EXIT_ERROR
 
 
@@ -695,6 +714,10 @@ def main(argv=None):
     p_col.add_argument('--token-file', default=None, help='токен пира координатора (по умолчанию '
                                                           '~/.config/poh-sprint-report/a2a-token)')
     p_col.add_argument('--dry-run', action='store_true', help='только показать вопросы, без A2A')
+    p_col.add_argument('--changed', action='store_true',
+                       help='только направления без итога слоя 2, с изменившимися данными или замечанием PO к итогу')
+    p_col.add_argument('--apply', action='store_true',
+                       help='сразу перенести ответы в слой 2 (interpret from-answers) и пересобрать колоду')
     p_ans = sub.add_parser('answers', help='последние ответы экспертов команды — вход редактора колоды')
     p_ans.add_argument('--team', required=True, help='slug команды')
     args = ap.parse_args(argv)

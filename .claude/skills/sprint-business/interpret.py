@@ -416,6 +416,18 @@ def attach(teams, doc, po_edits=None):
     return used
 
 
+def needs_update(team, doc, epic):
+    """Спрашивать ли эксперта о направлении: итога нет, данные эпика изменились после итога или есть открытое
+    замечание PO к итогу. Свежий итог без замечаний — не спрашиваем (бюджет LLM)."""
+    cur = ((doc or {}).get('teams') or {}).get(team['slug']) or {}
+    if cur.get('sprint') not in (None, '', team.get('sprintName')):
+        return True
+    if any(r.get('epic') == epic for r in open_remarks(doc, team['slug'])):
+        return True
+    d = (cur.get('directions') or {}).get(epic)
+    return not d or (d.get('basis') or {}).get('epicHash') != epic_hash(team, epic)
+
+
 def history(path, slug, epic, limit=3):
     """Что говорили бизнесу по направлению раньше: разные итоги из истории версий, новые сначала."""
     out, seen = [], set()

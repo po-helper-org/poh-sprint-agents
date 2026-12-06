@@ -7,7 +7,9 @@
 import json
 import re
 import sys
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import support  # noqa: F401
 from test_sprint_business import BizWorkspace, BUSINESS_DIR
@@ -171,6 +173,62 @@ class InterpretTest(unittest.TestCase):
         rep = interp.migrate(self.ws.teams, self.path, block, self.ws.biz_file, self.slug)
         self.assertIn(self.e1, rep[self.slug]['skipped'])
         self.assertFalse(self.path.exists())
+
+    def test_collect_changed_asks_only_what_needs_update(self):
+        """collect --changed: свежий итог без замечаний — не спрашиваем; замечание PO или изменившиеся данные — спрашиваем."""
+        interp.from_answers(self.ws.teams, self.path, self.slug, self.answer(**{self.e1: {'business_effect': GOOD}}))
+        proc = self.ws.bcli('collect', '--dry-run', '--changed', '--team', self.slug)
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertNotIn(f'- {self.e1} —', proc.stdout, 'свежий итог не переспрашиваем')
+        self.assertIn(f'- {self.e2} —', proc.stdout, 'итога нет — спрашиваем')
+        interp.remark(self.path, self.slug, self.e1, 'добавь, для кого включили', 'PO')
+        proc = self.ws.bcli('collect', '--dry-run', '--changed', '--team', self.slug)
+        self.assertIn(f'- {self.e1} —', proc.stdout, 'замечание PO к итогу — повод спросить')
+
+    def test_collect_without_token_fails_clearly(self):
+        proc = self.ws.bcli('collect', '--changed', '--apply', '--team', self.slug,
+                            '--token-file', str(self.ws.dir / 'нет-токена'))
+        self.assertNotEqual(0, proc.returncode)
+        self.assertIn('✗', proc.stdout)
+
+    def test_collect_apply_end_to_end(self):
+        """collect --changed --apply: эксперт (поддельный шлюз A2A) отвечает — итог в слое 2 и на колоде, без редактора."""
+        e1 = self.e1
+        reply = json.dumps({'team': self.slug, 'directions': [{
+            'epic': e1, 'happened': [{'what': 'приём событий включён', 'date': '2026-12-01', 'source': 'daily'}],
+            'business_effect': GOOD, 'next': {'what': 'включить всем партнёрам', 'due': '15.12'}, 'risk': None,
+            'unknown': []}]}, ensure_ascii=False)
+
+        class H(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                task = {'id': 't1', 'contextId': 'ctx-1', 'status': {'state': 'TASK_STATE_COMPLETED'},
+                        'artifacts': [{'parts': [{'text': reply}]}]}
+                out = json.dumps({'jsonrpc': '2.0', 'id': body['id'], 'result': {'task': task}}).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+            def log_message(self, *a):
+                pass
+
+        srv = HTTPServer(('127.0.0.1', 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        token = self.ws.dir / 'a2a-token'
+        token.write_text('T')
+        token.chmod(0o600)
+        # в спринте одно направление нуждается в итоге — остальные уже свежие
+        others = {e: {'business_effect': 'Партнёры видят статус заказа в личном кабинете.'}
+                  for e in interp.sprint_epics(self.team) if e != e1}
+        interp.from_answers(self.ws.teams, self.path, self.slug, self.answer(**others))
+        proc = self.ws.bcli('collect', '--changed', '--apply', '--team', self.slug,
+                            '--a2a-url', f'http://127.0.0.1:{srv.server_port}', '--token-file', str(token))
+        self.assertIn('слой 2: записано 1', proc.stdout, proc.stdout + proc.stderr)
+        self.assertEqual(GOOD, self.page_team()['business']['streams'][e1]['done'])
 
     def test_new_sprint_starts_clean(self):
         interp.from_answers(self.ws.teams, self.path, self.slug, self.answer(**{self.e1: {'business_effect': GOOD}}))
