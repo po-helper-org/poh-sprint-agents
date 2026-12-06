@@ -137,6 +137,41 @@ class InterpretTest(unittest.TestCase):
         self.assertRegex(proc.stdout, re.escape(self.e1) + r'\s+мнение агента')
         self.assertIn('нет итога', proc.stdout)
 
+    def test_migrate_keeps_po_words_and_clean_texts_only(self):
+        """Перенос в слой 2: правка PO на слайде — «принято PO», чистый итог агента — «мнение агента»,
+        итог на языке трекера остаётся в бизнес-блоке; повторный перенос ничего не трогает."""
+        doc = {'version': 1, 'author': 'po-agent', 'generatedAt': '2026-12-01T09:00:00+03:00',
+               'teams': {self.slug: {'dataHash': 'a' * 64, 'streams': {self.e2: {'done': GOOD}}}}}
+        draft = self.ws.dir / 'agent.json'
+        draft.write_text(json.dumps(doc, ensure_ascii=False), encoding='utf-8')
+        proc = self.ws.bcli('apply', '--draft', str(draft))
+        self.assertEqual(0, proc.returncode, proc.stdout)
+        po = {'version': 1, 'author': 'PO', 'generatedAt': '2026-12-02T09:00:00+03:00',
+              'teams': {self.slug: {'dataHash': 'a' * 64, 'streams': {self.e1: {'done': 'Партнёры подключаются сами, без звонка в поддержку.'}}}}}
+        draft.write_text(json.dumps(po, ensure_ascii=False), encoding='utf-8')
+        self.assertEqual(0, self.ws.bcli('apply', '--draft', str(draft)).returncode)
+        proc = self.ws.bcli('interpret', 'migrate', '--dry-run')
+        self.assertEqual(0, proc.returncode, proc.stdout)
+        self.assertIn('пробный прогон', proc.stdout)
+        self.assertFalse(self.path.exists(), 'dry-run слой 2 не создаёт')
+        proc = self.ws.bcli('interpret', 'migrate')
+        self.assertEqual(0, proc.returncode, proc.stdout)
+        dirs = interp.current(self.path)['teams'][self.slug]['directions']
+        self.assertEqual('accepted', dirs[self.e1]['status'])
+        self.assertEqual('PO', dirs[self.e1]['author'])
+        self.assertIn(self.e2, dirs)
+        self.assertEqual('published', dirs[self.e2]['status'])
+        self.assertEqual(['Партнёры подключаются сами, без звонка в поддержку.'], interp.voice(interp.current(self.path), self.slug))
+        n = len(interp.store(self.path).versions())
+        self.ws.bcli('interpret', 'migrate')
+        self.assertEqual(n, len(interp.store(self.path).versions()), 'повторный перенос не пишет')
+
+    def test_migrate_leaves_tracker_language_in_block(self):
+        block = {'teams': {self.slug: {'streams': {self.e1: {'done': BAD}}}}}
+        rep = interp.migrate(self.ws.teams, self.path, block, self.ws.biz_file, self.slug)
+        self.assertIn(self.e1, rep[self.slug]['skipped'])
+        self.assertFalse(self.path.exists())
+
     def test_new_sprint_starts_clean(self):
         interp.from_answers(self.ws.teams, self.path, self.slug, self.answer(**{self.e1: {'business_effect': GOOD}}))
         self.team['sprintName'] = 'Следующий спринт'

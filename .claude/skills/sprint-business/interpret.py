@@ -271,6 +271,66 @@ def from_answers(teams, path, slug, answer, answer_ref=''):
     return kept, skipped, n
 
 
+def _field_authors(block_path):
+    """Кто последним менял поля строк бизнес-блока: {(slug, эпик, поле): (автор, когда)}."""
+    out = {}
+    for v in layers_mod.Store(block_path).versions():
+        for p, val in v.get('patch') or ():
+            if len(p) == 5 and p[0] == 'teams' and p[2] == 'streams':
+                out[(p[1], p[3], p[4])] = (v.get('author') or '', v.get('at') or '', val)
+    return out
+
+
+def migrate(teams, path, block_doc, block_path, team=None, dry_run=False):
+    """PR 2 (docs/interpretation-layer.md): итоги бизнес-блока → слой 2, только то, что стоит сохранить.
+    - «Итог», который последним правил PO на слайде, — status accepted: образец тона команды;
+    - итог агента, прошедший проверки слоя 2 (тон, доказательство), — published;
+    - остальное остаётся в бизнес-блоке (колода показывает его, как раньше) и попадает в отчёт.
+    Направления, у которых в слое 2 уже есть итог, не трогает. → {slug: {'accepted': […], 'published': […],
+    'skipped': {эпик: [причины]}, 'version': n}}."""
+    authors = _field_authors(block_path)
+    cur_doc = current(path)
+    report = {}
+    for t in teams:
+        slug = t['slug']
+        if team and slug != team:
+            continue
+        streams = (((block_doc or {}).get('teams') or {}).get(slug) or {}).get('streams') or {}
+        have = ((cur_doc.get('teams') or {}).get(slug) or {})
+        have = have.get('directions') or {} if have.get('sprint') == t.get('sprintName') else {}
+        rep = {'accepted': [], 'published': [], 'skipped': {}, 'version': None}
+        entries = {}
+        for epic in sprint_epics(t):
+            st = streams.get(epic) or {}
+            done = (st.get('done') or '').strip()
+            if not done or epic in have:
+                continue
+            author, at, _ = authors.get((slug, epic, 'done'), ('', '', None))
+            d = {'summary': done, 'author': PO if quality_mod.is_po(author) else (author or 'агент'),
+                 'at': at or _now(),
+                 'basis': {'epicHash': epic_hash(t, epic), 'collectedAt': ((t.get('_meta') or {}).get('collectedAt') or _now())[:19],
+                           'closed': closed_keys(t, epic), 'memory': ['бизнес-блок (перенос в слой 2)']}}
+            nxt = (st.get('next') or '').strip()
+            if nxt and len(nxt) <= 100 and not quality_mod.tone_issues(nxt):
+                d['next'] = nxt
+            errs = check_direction(slug, epic, d, t, _stems(t))
+            if len(done) > 180:
+                errs.append(f'итог длиннее 180 знаков ({len(done)})')
+            if errs:
+                rep['skipped'][epic] = errs
+                continue
+            entries[epic] = d
+            rep['accepted' if d['author'] == PO else 'published'].append(epic)
+        if entries and not dry_run:
+            errors, warnings, n = write(teams, path, slug, entries, 'перенос из бизнес-блока')
+            if errors:
+                rep['skipped']['*'] = errors
+                rep['accepted'], rep['published'] = [], []
+            rep['version'] = n
+        report[slug] = rep
+    return report
+
+
 def accept(path, slug, epic, by=PO, now=None):
     """PO принял итог: образец голоса команды, агент его не переписывает без замечания или новых данных."""
     st = store(path)
