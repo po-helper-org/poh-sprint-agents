@@ -574,7 +574,20 @@ def cmd_interpret(args, cfg):
                                             interp_mod.current(path)):
                 print(f"{r['team']:<12} {r['epic']:<14} {r['state']:<28} {r.get('author') or '':<14} {r.get('summary') or ''}")
             return EXIT_OK
-        if not args.team:
+        if args.action == 'migrate':
+            block_path = cfg.business_data
+            rep_ = interp_mod.migrate(teams, path, current_block(block_path) or {}, block_path, args.team, args.dry_run)
+            for slug, r in rep_.items():
+                print(f"[{slug}] принято PO {len(r['accepted'])} · мнение агента {len(r['published'])} · "
+                      f"осталось в бизнес-блоке {len(r['skipped'])}" + (f" → версия v{r['version']:04d}" if r['version'] else ''))
+                for epic, why in r['skipped'].items():
+                    print(f'  · {epic}: {why[0]}')
+            if args.dry_run:
+                print('пробный прогон: слой 2 не менялся')
+            elif any(r['version'] for r in rep_.values()):
+                render(cfg, args.data, None, None)
+            return EXIT_OK
+        if args.team is None:
             print('✗ нужна --team')
             return EXIT_ERROR
         if args.action == 'from-answers':
@@ -655,7 +668,8 @@ def main(argv=None):
     p_q.add_argument('--errors', action='store_true', help='только ошибки')
     p_q.add_argument('--eval', action='store_true', help='регрессия на кейсах из замечаний PO')
     p_int = sub.add_parser('interpret', help='слой 2: итоги спринта — мнение PO-агентов (interpret.py)')
-    p_int.add_argument('action', choices=('status', 'from-answers', 'put', 'accept', 'remark'))
+    p_int.add_argument('action', choices=('status', 'from-answers', 'put', 'accept', 'remark', 'migrate'))
+    p_int.add_argument('--dry-run', action='store_true', help='migrate: только отчёт, слой 2 не менять')
     p_int.add_argument('--team', default=None, help='slug команды')
     p_int.add_argument('--epic', default=None, help='направление (ключ эпика или no-epic)')
     p_int.add_argument('--file', default=None, help='put: черновик {"directions": {...}, "remarks": [...]}')

@@ -83,21 +83,34 @@ TONE_RULES = (
     (re.compile(r'(?<![\d.])\d+\s*(?:из|/)\s*\d+(?![\d.])(?:\s*\(\d+\s*%\))?|\(\d+\s*%\)', re.I),
      'счётчик задач — скажи, что получил бизнес, а не сколько задач закрыто'),
     (re.compile(r'\b[A-Z][A-Z0-9_]+-\d+\b'), 'ключ задачи Jira — он в сайдбаре, в итоге — суть словами'),
-    (re.compile(r'(?<![\d.:])\d{1,2}:\d{2}(?![\d])'), 'время по часам — оперативка, не итог спринта'),
+    (re.compile(r'(?<![\w.,:/№#-])\d{3,5}(?![\w.,:%/-]?\d)(?!\s*(?:%|млн|тыс|руб|₽|заказ|билет|покупател|клиент|партн|пользоват|регион|рестора|мероприят|сеанс|г\.|год))', re.I),
+     'номер задачи — руководитель его не читает: назови суть'),
+    (re.compile(r'(?:готовност\w*|readiness)\s*(?:—|-|:)?\s*\(?\d+\s*%?\)?', re.I),
+     'процент готовности — он в колонке «Результат», в итоге — что сделано'),
+    (re.compile(r'(?<![\d.:])\d{1,2}:\d{2}(?![\d])|\bк обеду\b|\bсегодня\b', re.I),
+     'оперативка дня (часы, «сегодня») — не итог спринта'),
     (re.compile(r'\b(?:ревью|review|MR|PR|мерж\w*|merge|деплой\w*|задеплое\w*|стенд\w*|тикет\w*|подзадач\w*|'
-                r'сабтаск\w*|бэклог\w*|backlog|скоуп\w*|scope|SP|сторипоинт\w*|In Progress|To Do|QA|CI|хотфикс\w*)\b',
-                re.I),
-     'жаргон трекера — переведи на язык результата («проверяем перед запуском», «готово к выпуску»)'),
+                r'сабтаск\w*|бэклог\w*|backlog|скоуп\w*|scope|SP|сторипоинт\w*|In Progress|To Do|QA|CI|хотфикс\w*|'
+                r'RC|прод|прода|проде|препрод\w*|предпрод\w*|стг|stg|пси|psi|Jira|джир\w*|дейли|daily|фикс\w*|'
+                r'выкат\w*|инсерт\w*|readiness|партиц\w*|консюмер\w*|consumer|продюсер\w*|producer|оркестратор\w*|'
+                r'хэндофф\w*|handoff|REST|API|эндпоинт\w*|ручк[аиуе]|репозитор\w*|в коде|Kafka|кафк\w*|BFT)\b', re.I),
+     'жаргон трекера — переведи на язык результата («проверяем перед запуском», «готово к выпуску», «включили для покупателей»)'),
 )
 
 
-def tone_issues(text):
-    """Нарушения тона «Итога спринта»: [(фрагмент, что не так)]."""
+def tone_issues(text, stems=None):
+    """Нарушения тона «Итога спринта»: [(фрагмент, что не так)]. stems — основы фамилий команды (_stems):
+    люди в итоге — только в «Блокере» (от кого ждём) и «Дальше» (кто делает)."""
     out = []
     for rx, why in TONE_RULES:
         m = rx.search(text or '')
         if m:
             out.append((m.group(0), why))
+    for word in re.findall(r'(?<![«\w])[А-ЯЁ][а-яё]{3,}', text or ''):
+        w = word.lower()
+        if stems and any(w.startswith(st) for st in stems) and len(w) - max(len(st) for st in stems if w.startswith(st)) <= 3:
+            out.append((word, 'фамилия исполнителя — в итоге результат для бизнеса; люди — в «Блокере» и «Дальше»'))
+            break
     return out
 
 
@@ -284,7 +297,7 @@ def check_team(slug, biz, team, goals=None, authors=None, only=None):
         # тон «Итога спринта» (done) — ошибка; «Дальше» — предупреждение
         for f, code in (('done', 'tone'), ('next', 'next_tone')):
             if f in texts and not po_field('streams', key, f) and wanted('streams', key, f):
-                for frag, why in tone_issues(texts[f]):
+                for frag, why in tone_issues(texts[f], stems if f == 'done' else None):
                     row.add(code, f, f'«{frag}»: {why}')
         for k, r in story_texts.items():
             for f, text in r.items():
