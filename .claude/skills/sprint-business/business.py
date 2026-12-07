@@ -14,7 +14,7 @@
     business.py render [--output путь]       sprint-business.html из снимка, без JIRA
     business.py risk-todo [--team slug]      строки «Рисков и проблем» без свежего комментария агента
     business.py risk-put --team slug --author кто --file черновик   комментарии к ним (risk_notes.py)
-    business.py collect [--team slug] [--dry-run]   координатор «Собираю отчёт»: PO-агенты зон по A2A —
+    business.py collect [--team slug] [--dry-run] [--via auto|direct|a2a]   координатор «Собираю отчёт»: эксперты зон —
                                              «что прошло за период» по каждому направлению (collect.py)
     business.py answers --team slug          последние ответы экспертов — вход редактора колоды
 
@@ -560,8 +560,7 @@ def cmd_collect(args, cfg):
         print('спрашивать некого: итоги свежие, замечаний к итогам нет')
         return EXIT_OK
     try:
-        client = collect_mod.A2A(args.a2a_url or os.environ.get('POH_A2A_URL') or collect_mod.A2A_URL,
-                                 collect_mod.load_token(args.token_file))
+        client = collect_mod.client_for(args.via, args.a2a_url, args.token_file)
     except collect_mod.CollectError as exc:
         print(f'✗ {exc}')
         return EXIT_CONFIG
@@ -715,6 +714,9 @@ def main(argv=None):
     p_col.add_argument('--token-file', default=None, help='токен пира координатора (по умолчанию '
                                                           '~/.config/poh-sprint-report/a2a-token)')
     p_col.add_argument('--dry-run', action='store_true', help='только показать вопросы, без A2A')
+    p_col.add_argument('--via', choices=('auto', 'direct', 'a2a'), default='auto',
+                       help='эксперт: direct — память агента + один вызов модели (по умолчанию, если есть ключ z.ai и '
+                            'agent-reflection), a2a — сессия PO-агента через шлюз')
     p_col.add_argument('--changed', action='store_true',
                        help='только направления без итога слоя 2, с изменившимися данными или замечанием PO к итогу')
     p_col.add_argument('--apply', action='store_true',
