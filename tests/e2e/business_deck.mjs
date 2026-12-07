@@ -447,7 +447,14 @@ const es = await p.evaluate(() => ({ items: document.querySelectorAll('#storiesB
   wide: document.getElementById('panelStack').classList.contains('wide'),
   cols: getComputedStyle(document.querySelector('#storiesBody .kr2')).gridTemplateColumns.split(' ').length,
   detail: document.querySelectorAll('#storiesBody .kr-detail .sc svg').length }));
-check(epicTabs === 'Задачи спринта|Весь эпик' && es.items === 2, 'клик по строке — сайдбар: задачи спринта эпика и «Весь эпик»');
+check(epicTabs === 'Задачи спринта|Весь эпик|Почему такой итог' && es.items === 2,
+      'клик по строке — сайдбар: задачи спринта эпика, «Весь эпик» и «Почему такой итог»');
+await p.click('.side-tab[data-tab="why"]');
+const whyText = await p.$eval('#storiesBody .side-body', b => b.textContent);
+check(/Цепочка появится|опора агента для него не сохранилась/.test(whyText),
+      '«Почему такой итог» без слоя 2 — объясняет, откуда текст и когда появится цепочка');
+await p.click('.side-tab[data-tab="sprint"]');
+await p.waitForTimeout(200);
 check(es.wide && es.cols === 2, 'сайдбар KR широкий, в два столбца');
 check(es.heads.length >= 1, 'слева задачи сгруппированы по статусам');
 check(es.detail === 1, 'справа — первая незакрытая задача с активностью');

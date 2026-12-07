@@ -44,7 +44,9 @@ SCHEMA = """{"team": "<slug>", "directions": [{
   "business_effect": "что бизнес получил или получит от этой работы — словами заказчика, одно-два предложения",
   "next": {"what": "следующий шаг", "due": "срок"},
   "risk": null или {"what": "что мешает", "need_from": "чьё решение или помощь нужна", "due": "к какому сроку"},
-  "unknown": ["чего ты не знаешь по направлению"]}]}"""
+  "unknown": ["чего ты не знаешь по направлению"],
+  "reasoning": ["шаг рассуждения: на какой факт опираешься → что из него следует для бизнеса (2–4 шага, итог — вывод из них)"]}]}"""
+REASONING_MAX, REASONING_LEN = 5, 240     # «Почему такой итог» на колоде: ход рассуждения эксперта
 
 
 class CollectError(RuntimeError):
@@ -103,6 +105,8 @@ def question(team_name, slug, since, until, dirs, objectives=None, voice=None):
   одно-два предложения, до 180 знаков; без счётчиков задач («3 из 9»), жаргона трекера (ревью, стенд, MR, QA)
   и времени по часам. Есть «говорили бизнесу раньше» — продолжи историю («было X — теперь Y»), не повторяй.
 - next.what + next.due — «Дальше» на слайде: шаг для бизнеса и срок, вместе до 100 знаков.
+- reasoning — как ты пришёл к business_effect: 2–4 коротких шага «факт (дата, источник) → что это значит для
+  бизнеса», последний — почему итог сформулирован именно так. PO читает их на колоде во вкладке «Почему такой итог».
 - risk — только реальный: что мешает (до 100 знаков), от кого нужно решение (человек или роль, до 60), к какому
   сроку (дата или день, до 30).
 
@@ -199,9 +203,10 @@ def validate(doc, dirs):
                 risk = None
             elif not risk['need_from'] or not risk['due']:
                 problems.append(f'{epic}: у риска нет «от кого нужно решение» или «к какому сроку»')
+        reasoning = [_s(r)[:REASONING_LEN] for r in item.get('reasoning') or [] if isinstance(r, str) and _s(r)]
         got[epic] = {'epic': epic, 'happened': happened, 'business_effect': effect,
                      'next': {'what': _s(nxt.get('what')), 'due': _s(nxt.get('due'))}, 'risk': risk,
-                     'unknown': unknown}
+                     'unknown': unknown, 'reasoning': reasoning[:REASONING_MAX]}
     missing = [e for e in want if e not in got]
     if missing:
         problems.append(f'нет ответа по направлениям: {", ".join(missing)}')
@@ -317,6 +322,11 @@ def collect_team(client, business_data, team, dirs, profile, since, until, objec
         doc['status'] = 'no_directions'
         return doc
     q = question(team.get('team') or team['slug'], team['slug'], since, until, dirs, objectives, team.get('voice'))
+    # что координатор дал эксперту — колода показывает это во вкладке «Почему такой итог»
+    doc['asked'] = {d['epic']: {k: d.get(k) for k in ('title', 'obj', 'kr', 'done', 'total', 'due', 'said', 'remarks')
+                                if d.get(k) not in (None, '', [])} for d in dirs}
+    if team.get('voice'):
+        doc['voice'] = list(team['voice'])
     ctx = f'ctx-sprint-report-{team["slug"]}-{until}'
     try:
         text, ctx = client.ask(profile, q, ctx)
@@ -326,6 +336,7 @@ def collect_team(client, business_data, team, dirs, profile, since, until, objec
         except CollectError as exc:
             got, problems = {}, [str(exc)]
         if problems:
+            doc['clarified'] = list(problems)     # уточняющий вопрос координатора — тоже часть контекста итога
             text, ctx = client.ask(profile, followup(problems), ctx)
             doc['attempts'] = 2
             try:

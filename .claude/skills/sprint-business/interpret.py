@@ -17,6 +17,7 @@ business_effect → «Итог спринта», next → «Дальше», risk
 """
 import hashlib
 import json
+import re
 import sys
 import uuid
 from datetime import datetime
@@ -91,6 +92,15 @@ def closed_keys(team, epic):
         if quality_mod._bucket(s.get('status'), team.get('statusMap'), s.get('category')) == 'done':
             out.append(s['key'])
     return out
+
+
+DUE_PREFIX = re.compile(r'^\s*до\s+', re.I)
+
+
+def next_text(nxt):
+    """«Дальше» из ответа эксперта: шаг и срок. Срок «до 29.12» не даёт «— до до 29.12»."""
+    what, due = (nxt or {}).get('what') or '', DUE_PREFIX.sub('', (nxt or {}).get('due') or '').strip()
+    return what + (f' — до {due}' if due else '') if what else ''
 
 
 def escalation_text(esc):
@@ -241,9 +251,8 @@ def from_answers(teams, path, slug, answer, answer_ref=''):
                                   for h in (a.get('happened') or [])][:12]}}
         if answer_ref:
             d['basis']['answer'] = answer_ref
-        nxt = a.get('next') or {}
-        if nxt.get('what'):
-            d['next'] = nxt['what'] + (f" — до {nxt['due']}" if nxt.get('due') else '')
+        if next_text(a.get('next')):
+            d['next'] = next_text(a.get('next'))
         risk = a.get('risk')
         if risk and risk.get('what'):
             d['escalation'] = {'what': risk['what'], 'who': risk.get('need_from') or '', 'by': risk.get('due') or ''}
@@ -383,12 +392,72 @@ def po_slide_edits(block_path):
     return out
 
 
-def attach(teams, doc, po_edits=None):
+def _answer(root, ref, cache):
+    """Ответ эксперта (expert-answers/<slug>/<дата>.json) по basis.answer; нет файла — None."""
+    if not ref or root is None:
+        return None
+    if ref not in cache:
+        p = (Path(root) / ref).resolve()
+        try:
+            cache[ref] = json.loads(p.read_text(encoding='utf-8')) if p.is_relative_to(Path(root).resolve()) else None
+        except (OSError, ValueError, AttributeError):
+            cache[ref] = None
+    return cache[ref]
+
+
+def _fact_from_memory(line):
+    m = re.match(r'^(\d{4}-\d{2}-\d{2})?\s*([\w-]+)?:\s*(.*)$', line or '')
+    if not m:
+        return {'what': line}
+    return {'date': m.group(1) or '', 'source': m.group(2) or '', 'what': m.group(3)}
+
+
+def why(team, epic, d, doc=None, path=None, answer=None, po_fields=None):
+    """«Почему такой итог»: цепочка, по которой агент пришёл к итогу направления — что спросил координатор и
+    за какой период, какие данные и факты памяти были у агента, чего он не знал, что говорили бизнесу раньше,
+    какие замечания PO учтены, его ход рассуждения, вывод и проверки. Только то, что сохранено; не выдумывает."""
+    basis = d.get('basis') or {}
+    a = ((answer or {}).get('directions') or {}).get(epic) or {}
+    asked = ((answer or {}).get('asked') or {}).get(epic) or {}
+    facts = [{k: h.get(k) for k in ('date', 'source', 'what', 'ref') if h.get(k)} for h in a.get('happened') or []] \
+        or [_fact_from_memory(m) for m in basis.get('memory') or []]
+    said = [h for h in (history(path, team['slug'], epic, 4) if path else []) if h['summary'] != d.get('summary')][:3]
+    if not said:
+        said = [{'at': '', 'summary': s} for s in asked.get('said') or [] if isinstance(s, str)]
+    remarks = [{k: r.get(k) for k in ('text', 'by', 'at', 'state', 'reply') if r.get(k)}
+               for r in (((doc or {}).get('teams') or {}).get(team['slug']) or {}).get('remarks') or []
+               if r.get('epic') == epic]
+    out = {'author': d.get('author'), 'at': d.get('at'), 'status': d.get('status'),
+           'stale': basis.get('epicHash') != epic_hash(team, epic), 'collectedAt': basis.get('collectedAt'),
+           'closed': basis.get('closed') or [], 'facts': facts, 'unknown': a.get('unknown') or [],
+           'reasoning': a.get('reasoning') or [], 'said': said, 'remarks': remarks,
+           'result': {'summary': d.get('summary'), 'next': d.get('next'),
+                      'blocker': escalation_text(d.get('escalation'))},
+           'source': basis.get('answer') or ''}
+    if answer:
+        out['period'] = {'since': answer.get('since'), 'until': answer.get('until'), 'askedAt': answer.get('askedAt')}
+        out['clarified'] = answer.get('clarified') or ([] if (answer.get('attempts') or 1) < 2
+                                                         else ['ответ не прошёл проверку координатора (причины не сохранены)'])
+        if a.get('stale'):
+            out['answerStale'] = a['stale']
+    if asked:
+        out['asked'] = {k: asked[k] for k in ('obj', 'kr', 'done', 'total', 'due') if k in asked}
+    if (answer or {}).get('voice'):
+        out['voice'] = answer['voice'][:3]
+    if d.get('acceptedAt'):
+        out['acceptedBy'], out['acceptedAt'] = d.get('acceptedBy'), d['acceptedAt']
+    if po_fields:
+        out['poEdited'] = po_fields
+    return out
+
+
+def attach(teams, doc, po_edits=None, path=None):
     """Слой 2 → поля business команд снимка: свежий итог заменяет текст строки, у каждой строки — метка
     (автор, дата, принят ли PO, устарел ли). Устаревший итог текст не заменяет: показывается слой 1.
     Правка PO на слайде позже итога агента (po_edits) остаётся: слова PO — достоверный источник."""
     po_edits = po_edits or {}
-    used = []
+    used, cache = [], {}
+    root = Path(path).parent if path else None
     for team in teams:
         cur = ((doc or {}).get('teams') or {}).get(team['slug']) or {}
         dirs = cur.get('directions') or {}
@@ -402,12 +471,15 @@ def attach(teams, doc, po_edits=None):
             if h is None:
                 continue
             fresh = (d.get('basis') or {}).get('epicHash') == h
+            at = d.get('at') or ''
+            po_fields = {f: w for (s_, e_, f), w in po_edits.items() if s_ == team['slug'] and e_ == epic and w > at}
             marks[epic] = {'author': d.get('author'), 'at': (d.get('at') or '')[:10], 'status': d.get('status'),
-                           'stale': not fresh}
+                           'stale': not fresh,
+                           'why': why(team, epic, d, doc, path, _answer(root, (d.get('basis') or {}).get('answer'), cache),
+                                      {f: w[:10] for f, w in po_fields.items()})}
             if not fresh:
                 continue
             st = streams.setdefault(epic, {})
-            at = d.get('at') or ''
             for field, value in (('done', d['summary']), ('next', d.get('next')),
                                  ('blocker', escalation_text(d.get('escalation')))):
                 if value and po_edits.get((team['slug'], epic, field), '') <= at:
