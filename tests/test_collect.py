@@ -3,11 +3,14 @@
 Проверяется код вокруг экспертов: направления и вопрос, разбор и проверка ответа, один уточняющий вопрос,
 прошлый ответ при молчании эксперта, период, протокол A2A на локальном HTTP-сервере и CLI collect --dry-run.
 """
+import io
 import json
 import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -159,6 +162,92 @@ class A2AProtocolTest(unittest.TestCase):
         self.assertEqual([('/po-gds/', 'SendMessage', 'Bearer T'), ('/po-gds/', 'GetTask', 'Bearer T')], seen)
 
 
+class DirectTest(unittest.TestCase):
+    """Эксперт без агентного цикла: память агента (agent-reflection memory) + вызов модели; без сети."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.biz = self.tmp / 'reports' / 'sprint-business.json'
+        self.biz.parent.mkdir()
+        self.sent, self.mem = [], []
+
+    def fake(self, replies, codes=None):
+        codes = list(codes or [])
+
+        def urlopen(req, timeout):
+            body = json.loads(req.data)
+            self.sent.append((req.get_header('Authorization'), body))
+            code = codes.pop(0) if codes else 200
+            if code != 200:
+                raise urllib.error.HTTPError(req.full_url, code, 'x', {}, io.BytesIO(b'expired'))
+            out = {'choices': [{'message': {'content': replies.pop(0)}, 'finish_reason': 'stop'}],
+                   'usage': {'prompt_tokens': 30000, 'completion_tokens': 2000,
+                             'prompt_tokens_details': {'cached_tokens': 10000}}}
+            return mock.MagicMock(__enter__=lambda s_: io.BytesIO(json.dumps(out).encode()), __exit__=lambda *a: False)
+        return urlopen
+
+    def client(self, keys=('k1',)):
+        def memory(team):
+            self.mem.append(team)
+            return '## 7a. Дейли по целям\n\n28.11 продажа TC проверена на стенде'
+        return C.Direct(list(keys), memory=memory)
+
+    def test_memory_once_followup_in_same_conversation_and_credits(self):
+        bad = good_answer()
+        bad['directions'][0]['happened'][0]['date'] = ''
+        with mock.patch('urllib.request.urlopen', self.fake([json.dumps(bad), json.dumps(good_answer())])):
+            doc = C.collect_team(self.client(), self.biz, {'slug': 'gds', 'team': 'GDS'}, DIRS, 'po-gds',
+                                 '2026-11-17', '2026-12-01')
+        self.assertEqual(('ok', 2), (doc['status'], doc['attempts']))
+        self.assertEqual(['gds'], self.mem, 'память собирается один раз на разговор')
+        first, second = self.sent[0][1], self.sent[1][1]
+        self.assertEqual({'type': 'disabled'}, first['thinking'])
+        self.assertEqual('glm-5.4', first['model'])
+        self.assertIn('продажа TC проверена', first['messages'][0]['content'])
+        self.assertIn('Инструментов нет', first['messages'][0]['content'])
+        self.assertEqual(['system', 'user', 'assistant', 'user'], [m['role'] for m in second['messages']])
+        self.assertIn('ответ не принят', second['messages'][-1]['content'])
+        # (20 000 × 4,6 + 10 000 × 1,1 + 2 000 × 16) / 10 000 = 13,5 за вызов
+        self.assertEqual(('direct', 27.0), (doc['via'], doc['credits']))
+        self.assertIn('direct, кредитов 27.0', C.summary(doc))
+
+    def test_next_key_on_401(self):
+        with mock.patch('urllib.request.urlopen', self.fake(['{}'], codes=[401])):
+            text, _ = self.client(('old', 'new')).ask('po-gds', 'вопрос', 'c1')
+        self.assertEqual('{}', text)
+        self.assertEqual(['Bearer old', 'Bearer new'], [a for a, _ in self.sent])
+
+    def test_memory_failure_keeps_previous_answer(self):
+        C.save(self.biz, 'gds', {'until': '2026-11-17', 'directions': {'GDSLV-1': {'epic': 'GDSLV-1'}}})
+
+        def broken(team):
+            raise C.CollectError('память gds: код 2')
+        doc = C.collect_team(C.Direct(['k'], memory=broken), self.biz, {'slug': 'gds'}, DIRS, 'po-gds',
+                             '2026-11-17', '2026-12-01')
+        self.assertEqual(('no_answer', '2026-11-17'), (doc['status'], doc['staleFrom']))
+
+    def test_client_for_auto_falls_back_to_a2a_without_key(self):
+        tok = self.tmp / 'tok'
+        tok.write_text('T')
+        with mock.patch.dict('os.environ', {'POH_ZAI_KEY_FILE': str(self.tmp / 'нет'),
+                                            'POH_AGENT_REFLECTION': str(self.tmp / 'нет-cli')}):
+            self.assertIsInstance(C.client_for('auto', token_file=str(tok)), C.A2A)
+            with self.assertRaises(C.CollectError):
+                C.client_for('direct', token_file=str(tok))
+        keys, cli = self.tmp / 'keys', self.tmp / 'agent-reflection'
+        keys.write_text('k1\n')
+        cli.write_text('')
+        with mock.patch.dict('os.environ', {'POH_ZAI_KEY_FILE': str(keys), 'POH_AGENT_REFLECTION': str(cli)}):
+            self.assertIsInstance(C.client_for('auto'), C.Direct)
+            self.assertIsInstance(C.client_for('a2a', token_file=str(tok)), C.A2A)
+
+    def test_memory_cli_runs_agent_reflection(self):
+        cli = self.tmp / 'agent-reflection'
+        cli.write_text('import sys\nprint("## память", sys.argv[1:])\n')
+        with mock.patch.dict('os.environ', {'POH_AGENT_REFLECTION': str(cli)}):
+            self.assertIn("['memory', 'gds']", C.memory_cli('gds'))
+
+
 class CliTest(unittest.TestCase):
     def setUp(self):
         self.ws = BizWorkspace()
@@ -172,7 +261,7 @@ class CliTest(unittest.TestCase):
         self.assertIn('что прошло за период 2026-11-17 — 2026-12-01', proc.stdout)
 
     def test_collect_without_token_is_config_error(self):
-        proc = self.ws.bcli('collect', '--token-file', str(self.ws.dir / 'нет'))
+        proc = self.ws.bcli('collect', '--via', 'a2a', '--token-file', str(self.ws.dir / 'нет'))
         self.assertEqual(2, proc.returncode, proc.stdout)
         self.assertIn('нет токена пира', proc.stdout)
 
