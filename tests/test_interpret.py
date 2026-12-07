@@ -122,6 +122,7 @@ class InterpretTest(unittest.TestCase):
     def test_due_with_do_prefix_not_doubled(self):
         """Срок агента «до 29.12» — на слайде «до 29.12», а не «до до 29.12» (и в «Дальше», и в блокере)."""
         self.assertEqual('X — до 29.12', interp.next_text({'what': 'X', 'due': 'до 29.12'}))
+        self.assertEqual('X — до 15.12', interp.next_text({'what': 'X', 'due': 'к 15.12'}))
         self.assertEqual('стоит — ждём PMO до 29.12',
                          interp.escalation_text({'what': 'стоит', 'who': 'PMO', 'by': 'до 29.12'}))
 

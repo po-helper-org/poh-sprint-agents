@@ -94,7 +94,7 @@ def closed_keys(team, epic):
     return out
 
 
-DUE_PREFIX = re.compile(r'^\s*до\s+', re.I)
+DUE_PREFIX = re.compile(r'^\s*(?:до|к)\s+', re.I)
 
 
 def next_text(nxt):
@@ -438,7 +438,7 @@ def why(team, epic, d, doc=None, path=None, answer=None, po_fields=None):
            'stale': basis.get('epicHash') != epic_hash(team, epic), 'collectedAt': basis.get('collectedAt'),
            'closed': basis.get('closed') or [], 'facts': facts, 'unknown': a.get('unknown') or [],
            'reasoning': a.get('reasoning') or [], 'said': said, 'remarks': remarks,
-           'result': {'summary': d.get('summary'), 'next': d.get('next'),
+           'result': {'summary': d.get('summary'), 'next': NEXT_DUP.sub('— до ', d.get('next') or ''),
                       'blocker': escalation_text(d.get('escalation'))},
            'source': basis.get('answer') or ''}
     if answer:
@@ -469,7 +469,7 @@ def _latest_answer(root, team, cache):
     return ref, _answer(root, ref, cache)
 
 
-NEXT_DUP = re.compile(r'— до\s+до\s+', re.I)
+NEXT_DUP = re.compile(r'— до\s+(?:до|к)\s+', re.I)
 
 
 def attach(teams, doc, po_edits=None, path=None):
