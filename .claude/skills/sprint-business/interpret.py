@@ -107,7 +107,8 @@ def escalation_text(esc):
     """Эскалация слоя 2 → строка «Блокер» ячейки колоды."""
     if not esc:
         return ''
-    text = f"{esc['what']} — ждём {esc['who']} до {esc['by']}"
+    by = DUE_PREFIX.sub('', esc.get('by') or '').strip()
+    text = f"{esc['what']} — ждём {esc['who']}" + (f' до {by}' if by else '')
     return text + (f"; иначе {esc['ifNot']}" if esc.get('ifNot') else '')
 
 
@@ -239,30 +240,7 @@ def from_answers(teams, path, slug, answer, answer_ref=''):
         if a.get('stale'):
             skipped[epic] = [f'ответ эксперта прошлый (от {a["stale"]}) — не переносим как новый итог']
             continue
-        effect = (a.get('business_effect') or '').strip()
-        if not effect:
-            skipped[epic] = ['нет business_effect']
-            continue
-        d = {'summary': effect, 'author': expert,
-             'basis': {'epicHash': epic_hash(team, epic) or '0' * 16,
-                       'collectedAt': ((team.get('_meta') or {}).get('collectedAt') or _now())[:19],
-                       'closed': closed_keys(team, epic),
-                       'memory': [f"{h.get('date', '')} {h.get('source', '')}: {h.get('what', '')}"[:160]
-                                  for h in (a.get('happened') or [])][:12]}}
-        if answer_ref:
-            d['basis']['answer'] = answer_ref
-        if next_text(a.get('next')):
-            d['next'] = next_text(a.get('next'))
-        risk = a.get('risk')
-        if risk and risk.get('what'):
-            d['escalation'] = {'what': risk['what'], 'who': risk.get('need_from') or '', 'by': risk.get('due') or ''}
-        errs = check_direction(slug, epic, d, team, _stems(team))
-        for f, lim in (('summary', 180), ('next', 100)):
-            if len(d.get(f) or '') > lim:
-                errs.append(f'{f}: длиннее {lim} знаков ({len(d[f])})')
-        for f, lim in (('what', 100), ('who', 60), ('by', 30)):
-            if len((d.get('escalation') or {}).get(f) or '') > lim:
-                errs.append(f'escalation.{f}: длиннее {lim} знаков')
+        d, errs = direction_from_answer(team, epic, a, expert, answer_ref)
         if errs:
             skipped[epic] = errs
             continue
@@ -278,6 +256,35 @@ def from_answers(teams, path, slug, answer, answer_ref=''):
     for w in warnings:
         skipped.setdefault(w.split(']')[1].split(':')[0].strip(), []).append(w)
     return kept, skipped, n
+
+
+def direction_from_answer(team, epic, a, expert, answer_ref=''):
+    """Ответ эксперта по направлению → запись слоя 2 и причины, по которым её нельзя ставить на слайд."""
+    slug = team['slug']
+    effect = (a.get('business_effect') or '').strip()
+    if not effect:
+        return None, ['нет business_effect']
+    d = {'summary': effect, 'author': expert,
+         'basis': {'epicHash': epic_hash(team, epic) or '0' * 16,
+                   'collectedAt': ((team.get('_meta') or {}).get('collectedAt') or _now())[:19],
+                   'closed': closed_keys(team, epic),
+                   'memory': [f"{h.get('date', '')} {h.get('source', '')}: {h.get('what', '')}"[:160]
+                              for h in (a.get('happened') or [])][:12]}}
+    if answer_ref:
+        d['basis']['answer'] = answer_ref
+    if next_text(a.get('next')):
+        d['next'] = next_text(a.get('next'))
+    risk = a.get('risk')
+    if risk and risk.get('what'):
+        d['escalation'] = {'what': risk['what'], 'who': risk.get('need_from') or '', 'by': risk.get('due') or ''}
+    errs = check_direction(slug, epic, d, team, _stems(team))
+    for f, lim in (('summary', 180), ('next', 100)):
+        if len(d.get(f) or '') > lim:
+            errs.append(f'{f}: длиннее {lim} знаков ({len(d[f])})')
+    for f, lim in (('what', 100), ('who', 60), ('by', 30)):
+        if len((d.get('escalation') or {}).get(f) or '') > lim:
+            errs.append(f'escalation.{f}: длиннее {lim} знаков')
+    return d, errs
 
 
 def _field_authors(block_path):
@@ -451,6 +458,20 @@ def why(team, epic, d, doc=None, path=None, answer=None, po_fields=None):
     return out
 
 
+def _latest_answer(root, team, cache):
+    """Последний ответ эксперта команды в этом спринте (expert-answers/<slug>/<дата>.json) → (ссылка, ответ)."""
+    d = Path(root) / 'expert-answers' / team['slug'] if root is not None else None
+    files = sorted(d.glob('????-??-??.json')) if d is not None and d.is_dir() else []
+    start = ((team.get('burndown') or {}).get('start') or '')[:10]
+    if not files or files[-1].stem < start:
+        return '', None
+    ref = f"expert-answers/{team['slug']}/{files[-1].name}"
+    return ref, _answer(root, ref, cache)
+
+
+NEXT_DUP = re.compile(r'— до\s+до\s+', re.I)
+
+
 def attach(teams, doc, po_edits=None, path=None):
     """Слой 2 → поля business команд снимка: свежий итог заменяет текст строки, у каждой строки — метка
     (автор, дата, принят ли PO, устарел ли). Устаревший итог текст не заменяет: показывается слой 1.
@@ -461,7 +482,10 @@ def attach(teams, doc, po_edits=None, path=None):
     for team in teams:
         cur = ((doc or {}).get('teams') or {}).get(team['slug']) or {}
         dirs = cur.get('directions') or {}
-        if not dirs or cur.get('sprint') not in (None, '', team.get('sprintName')):
+        if cur.get('sprint') not in (None, '', team.get('sprintName')):
+            dirs = {}
+        _proposed(team, dirs, doc, path, root, cache)
+        if not dirs:
             continue
         biz = team.setdefault('business', {})
         streams = biz.setdefault('streams', {})
@@ -480,12 +504,35 @@ def attach(teams, doc, po_edits=None, path=None):
             if not fresh:
                 continue
             st = streams.setdefault(epic, {})
-            for field, value in (('done', d['summary']), ('next', d.get('next')),
+            for field, value in (('done', d['summary']), ('next', NEXT_DUP.sub('— до ', d.get('next') or '')),
                                  ('blocker', escalation_text(d.get('escalation')))):
                 if value and po_edits.get((team['slug'], epic, field), '') <= at:
                     st[field] = value
         used.append(team['slug'])
     return used
+
+
+def _proposed(team, dirs, doc, path, root, cache):
+    """Направления, где эксперт ответил, а итог на слайд не попал (не прошёл проверки): во вкладке «Почему такой
+    итог» — его цепочка, предложенный итог и причины. Метки «мнение агента» нет — на слайде текст не агента."""
+    ref, answer = _latest_answer(root, team, cache)
+    if not answer:
+        return
+    marks = None
+    for epic, a in (answer.get('directions') or {}).items():
+        if epic in dirs or epic_hash(team, epic) is None:
+            continue
+        d, errs = direction_from_answer(team, epic, a, answer.get('expert') or 'агент', ref)
+        if d is None:
+            d = {'summary': '', 'author': answer.get('expert') or 'агент', 'basis': {'answer': ref}}
+        d.setdefault('at', answer.get('askedAt') or '')
+        if a.get('stale'):
+            errs = [f'эксперт не ответил вовремя — это его прошлый ответ от {a["stale"]}'] + errs
+        w = why(team, epic, d, doc, path, answer)
+        w.update(stale=False, rejected=errs or ['итог не перенесён на слайд'])
+        if marks is None:
+            marks = team.setdefault('business', {}).setdefault('interpretation', {})
+        marks[epic] = {'author': d['author'], 'at': (d.get('at') or '')[:10], 'rejected': True, 'why': w}
 
 
 def needs_update(team, doc, epic):

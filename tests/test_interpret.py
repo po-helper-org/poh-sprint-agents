@@ -101,6 +101,30 @@ class InterpretTest(unittest.TestCase):
         self.assertEqual([], w['reasoning'])
         self.assertNotIn('period', w)
 
+    def test_why_for_answer_not_on_slide(self):
+        """Эксперт ответил, но итог не прошёл проверки: во вкладке — его цепочка, предложенный итог и причина;
+        метки «мнение агента» нет (на слайде текст не агента)."""
+        ans = self.answer(**{self.e2: {'business_effect': BAD, 'reasoning': ['тест закрыт → релиз сегодня']}})
+        ans.update(since='2026-11-23', askedAt='2026-12-02T10:00:00+03:00')
+        ref = f'expert-answers/{self.slug}/2099-12-02.json'
+        f = self.path.parent / ref
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(ans, ensure_ascii=False), encoding='utf-8')
+        kept, skipped, _ = interp.from_answers(self.ws.teams, self.path, self.slug, ans, ref)
+        self.assertIn(self.e2, skipped)
+        self.assertEqual(0, self.ws.bcli('render').returncode)
+        m = self.page_team()['business']['interpretation'][self.e2]
+        self.assertTrue(m['rejected'])
+        self.assertEqual(BAD, m['why']['result']['summary'])
+        self.assertEqual(['тест закрыт → релиз сегодня'], m['why']['reasoning'])
+        self.assertTrue(any('[tone]' in r for r in m['why']['rejected']), m['why']['rejected'])
+
+    def test_due_with_do_prefix_not_doubled(self):
+        """Срок агента «до 29.12» — на слайде «до 29.12», а не «до до 29.12» (и в «Дальше», и в блокере)."""
+        self.assertEqual('X — до 29.12', interp.next_text({'what': 'X', 'due': 'до 29.12'}))
+        self.assertEqual('стоит — ждём PMO до 29.12',
+                         interp.escalation_text({'what': 'стоит', 'who': 'PMO', 'by': 'до 29.12'}))
+
     def test_later_po_slide_edit_wins(self):
         """Правка PO на слайде (версия бизнес-блока с автором PO) позже итога агента — на колоде слово PO."""
         interp.from_answers(self.ws.teams, self.path, self.slug, self.answer(**{self.e1: {'business_effect': GOOD}}))

@@ -1048,7 +1048,7 @@
   // слой 2: итог спринта — мнение PO-агента (interpret.py) — метка автора, принятия PO и свежести данных
   function interpMark(t, key) {
     var m = (biz(t).interpretation || {})[key];
-    if (!m) return '';
+    if (!m || m.rejected) return '';
     var dm = (m.at || '').slice(8, 10) + '.' + (m.at || '').slice(5, 7);
     if (m.stale) return '<div class="interp-mark stale" title="Данные направления изменились после итога агента — текст выше из данных">данные свежее итога · ' + esc(m.author || '') + ' · ' + esc(dm) + '</div>';
     return '<div class="interp-mark">' + (m.status === 'accepted' ? 'принято PO' : 'мнение агента · ' + esc(m.author || '')) + ' · ' + esc(dm) + '</div>';
@@ -2199,15 +2199,18 @@
     var po = w.poEdited ? Object.keys(w.poEdited).map(function (f) {
       return ({ done: 'итог', next: '«Дальше»', blocker: 'блокер' }[f] || f) + ' ' + esc(whyDate(w.poEdited[f]));
     }) : [];
-    step('Вывод', '<div class="why-result">' + esc(r.summary || '') +
+    step(w.rejected ? 'Вывод агента (на слайд не попал)' : 'Вывод', '<div class="why-result">' + esc(r.summary || '') +
       (r.next ? '<div><span class="lbl">Дальше:</span> ' + esc(r.next) + '</div>' : '') +
       (r.blocker ? '<div><span class="lbl">Блокер:</span> ' + esc(r.blocker) + '</div>' : '') + '</div>' +
-      '<div class="why-meta">' + who + ' · ' + esc(whyDate(w.at)) + '</div>' +
+      (w.rejected ? '' : '<div class="why-meta">' + who + ' · ' + esc(whyDate(w.at)) + '</div>') +
       (po.length ? '<div class="why-meta">После агента PO поправил на слайде: ' + po.join(', ') + ' — на слайде слова PO.</div>' : ''));
-    step('Проверки', '<div class="why-meta">Итог прошёл проверки координатора и колоды: тон для бизнеса, опора «закрыто» на закрытые задачи, у блокера — от кого и к какому сроку.' +
+    step('Проверки', '<div class="why-meta">' + (w.rejected ? 'Не пройдены: ' + w.rejected.map(esc).join('; ') + '.'
+      : 'Итог прошёл проверки координатора и колоды: тон для бизнеса, опора «закрыто» на закрытые задачи, у блокера — от кого и к какому сроку.') +
       (w.source ? ' Ответ агента целиком: <code>' + esc(w.source) + '</code>.' : '') + '</div>');
     return '<div class="why">' +
       (w.stale ? '<div class="why-warn">Данные направления изменились после итога — на слайде текст из данных, ниже — на чём агент писал прошлый итог.</div>' : '') +
+      (w.rejected ? '<div class="why-warn">Итог агента на слайд не попал: ' + w.rejected.map(esc).join('; ') +
+        '. На слайде — ' + (st.done ? 'текст бизнес-блока' : 'текст из данных Jira') + ', ниже — что агент знал и предлагал.</div>' : '') +
       (w.answerStale ? '<div class="why-warn">Эксперт не ответил вовремя — взят его прошлый ответ от ' + esc(whyDate(w.answerStale)) + '.</div>' : '') +
       '<p class="why-lead">Какой контекст был у ИИ-агента, когда он писал «Итог спринта» по этому направлению.</p>' +
       '<ol class="why-steps">' + steps.join('') + '</ol></div>';
