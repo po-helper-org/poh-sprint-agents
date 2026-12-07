@@ -58,6 +58,49 @@ class InterpretTest(unittest.TestCase):
         self.assertFalse(t['business']['interpretation'][self.e1]['stale'])
         self.assertIn('interpMark', self.ws.biz_page.read_text(encoding='utf-8'))
 
+    def test_why_chain_on_deck(self):
+        """«Почему такой итог»: на колоде — период вопроса, данные координатора, факты памяти с источником,
+        неизвестное, ход рассуждения агента, прошлый итог, вывод и файл ответа."""
+        old = 'Партнёры видят статус заказа в личном кабинете без звонка в поддержку.'
+        interp.from_answers(self.ws.teams, self.path, self.slug, self.answer(**{self.e1: {'business_effect': old}}))
+        ans = self.answer(**{self.e1: {'business_effect': GOOD, 'unknown': ['дата включения всем партнёрам'],
+                                       'reasoning': ['дейли 01.12: приём событий включён → партнёры шлют заказы сами',
+                                                     'поэтому итог — про партнёров, а не про задачи'],
+                                       'next': {'what': 'включить всем партнёрам', 'due': 'до 15.12'}}})
+        ans.update(since='2026-11-23', askedAt='2026-12-02T10:00:00+03:00', attempts=2, clarified=['нет даты у факта'],
+                   asked={self.e1: {'done': 2, 'total': 5, 'due': '2026-12-20', 'kr': 'KR 1.4'}}, voice=['Образец PO.'])
+        ref = f'expert-answers/{self.slug}/2026-12-02.json'
+        f = self.path.parent / ref
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(ans, ensure_ascii=False), encoding='utf-8')
+        kept, _, _ = interp.from_answers(self.ws.teams, self.path, self.slug, ans, ref)
+        self.assertEqual([self.e1], kept)
+        self.assertEqual(0, self.ws.bcli('render').returncode)
+        w = self.page_team()['business']['interpretation'][self.e1]['why']
+        self.assertEqual({'since': '2026-11-23', 'until': '2026-12-02', 'askedAt': '2026-12-02T10:00:00+03:00'}, w['period'])
+        self.assertEqual({'done': 2, 'total': 5, 'due': '2026-12-20', 'kr': 'KR 1.4'}, w['asked'])
+        self.assertEqual([{'what': 'приём событий включён', 'date': '2026-12-01', 'source': 'daily'}], w['facts'])
+        self.assertEqual(['дата включения всем партнёрам'], w['unknown'])
+        self.assertEqual(2, len(w['reasoning']))
+        self.assertEqual(['нет даты у факта'], w['clarified'])
+        self.assertEqual(['Образец PO.'], w['voice'])
+        self.assertEqual([old], [x['summary'] for x in w['said']])
+        self.assertEqual(GOOD, w['result']['summary'])
+        self.assertEqual('включить всем партнёрам — до 15.12', w['result']['next'])   # без «до до»
+        self.assertEqual(ref, w['source'])
+        self.assertFalse(w['stale'])
+        self.assertIn('Почему такой итог', self.ws.biz_page.read_text(encoding='utf-8'))
+
+    def test_why_without_answer_file_uses_basis(self):
+        """Файла ответа нет (перенос, старый ответ) — опора из basis.memory, без выдумок."""
+        interp.from_answers(self.ws.teams, self.path, self.slug, self.answer(**{self.e1: {'business_effect': GOOD}}),
+                            'expert-answers/нет/файла.json')
+        self.assertEqual(0, self.ws.bcli('render').returncode)
+        w = self.page_team()['business']['interpretation'][self.e1]['why']
+        self.assertEqual([{'date': '2026-12-01', 'source': 'daily', 'what': 'приём событий включён'}], w['facts'])
+        self.assertEqual([], w['reasoning'])
+        self.assertNotIn('period', w)
+
     def test_later_po_slide_edit_wins(self):
         """Правка PO на слайде (версия бизнес-блока с автором PO) позже итога агента — на колоде слово PO."""
         interp.from_answers(self.ws.teams, self.path, self.slug, self.answer(**{self.e1: {'business_effect': GOOD}}))
@@ -197,7 +240,7 @@ class InterpretTest(unittest.TestCase):
         reply = json.dumps({'team': self.slug, 'directions': [{
             'epic': e1, 'happened': [{'what': 'приём событий включён', 'date': '2026-12-01', 'source': 'daily'}],
             'business_effect': GOOD, 'next': {'what': 'включить всем партнёрам', 'due': '15.12'}, 'risk': None,
-            'unknown': []}]}, ensure_ascii=False)
+            'unknown': [], 'reasoning': ['дейли 01.12 → партнёры шлют заказы сами']}]}, ensure_ascii=False)
 
         class H(BaseHTTPRequestHandler):
             def do_POST(self):
@@ -229,6 +272,11 @@ class InterpretTest(unittest.TestCase):
                             '--a2a-url', f'http://127.0.0.1:{srv.server_port}', '--token-file', str(token))
         self.assertIn('слой 2: записано 1', proc.stdout, proc.stdout + proc.stderr)
         self.assertEqual(GOOD, self.page_team()['business']['streams'][e1]['done'])
+        saved = collect_mod.latest(self.ws.biz_file, self.slug)
+        self.assertIn(e1, saved['asked'])                       # что координатор дал эксперту — сохранено
+        w = self.page_team()['business']['interpretation'][e1]['why']
+        self.assertEqual(['дейли 01.12 → партнёры шлют заказы сами'], w['reasoning'])
+        self.assertIn('since', w['period'])
 
     def test_new_sprint_starts_clean(self):
         interp.from_answers(self.ws.teams, self.path, self.slug, self.answer(**{self.e1: {'business_effect': GOOD}}))

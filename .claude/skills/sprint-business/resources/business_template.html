@@ -85,6 +85,21 @@
   .interp-mark { font-size: 11px; color: #6b7280; }
   .interp-mark.stale { color: #b45309; }
   @media print { .interp-mark { display: none; } }
+  /* «Почему такой итог»: контекст, по которому PO-агент написал итог направления (слой 2, interpret.why) */
+  .why { font-size: 13px; line-height: 1.45; max-width: 760px; }
+  .why-lead { color: var(--muted); margin: 0 0 12px; }
+  .why-warn { background: #fef3c7; color: #92400e; padding: 6px 10px; border-radius: 6px; margin: 0 0 12px; }
+  .why-steps { list-style: none; counter-reset: why; padding: 0; margin: 0; }
+  .why-step { counter-increment: why; position: relative; padding: 0 0 14px 30px; border-left: 1px solid var(--line); margin-left: 10px; }
+  .why-step:last-child { border-left-color: transparent; }
+  .why-step::before { content: counter(why); position: absolute; left: -11px; top: 0; width: 20px; height: 20px; border-radius: 50%;
+    background: var(--fg); color: var(--bg, #fff); font-size: 11px; font-weight: 600; text-align: center; line-height: 20px; }
+  .why-step h4 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+  .why-step ul { margin: 0; padding-left: 16px; } .why-step li { margin: 2px 0; }
+  .why-meta { color: var(--muted); font-size: 12px; }
+  .why-src { display: inline-block; font-size: 11px; padding: 0 5px; border-radius: 4px; background: rgba(127,127,127,.15); margin-right: 4px; }
+  .why-result { border-left: 3px solid var(--fg); padding: 2px 0 2px 10px; }
+  .why-none { color: var(--muted); font-style: italic; }
   /* сайдбар KR: два столбца */
   .panel-stack.wide { width: min(1240px, 96vw); }
   .stack-head { padding: 14px 24px 12px; }
@@ -2135,6 +2150,69 @@
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); cboxSubmit(ta.closest('.cbox')); }
   }, true);
 
+  // ---------- «Почему такой итог»: цепочка контекста PO-агента за период (interpret.py why) ----------
+  var WHY_SRC = { daily: 'дейли', meeting: 'встреча', release: 'релиз', reflection: 'рефлексия', po: 'слово PO', jira: 'Jira' };
+  function whyDate(at) { return at ? (at.slice(8, 10) + '.' + at.slice(5, 7) + (at.length > 11 ? ' ' + at.slice(11, 16) : '')) : ''; }
+  function whyHtml(ref, w) {
+    var st = (biz(ref.team).streams || {})[ref.epic.epicKey || NO_EPIC] || {};
+    if (!w) {
+      return '<div class="why"><p class="why-lead">' + (st.done
+        ? 'Итог написан до слоя «Интерпретация» (бизнес-блок /sprint-business) — опора агента для него не сохранилась.'
+        : 'Итог агента по направлению нет — на слайде текст из данных Jira (закрытые и открытые задачи спринта).') +
+        ' Цепочка появится, когда PO-агент ответит координатору «Собираю отчёт» (утренний прогон).</p></div>';
+    }
+    var steps = [];
+    var step = function (title, html) { if (html) steps.push('<li class="why-step"><h4>' + esc(title) + '</h4>' + html + '</li>'); };
+    var list = function (arr, f) { return arr && arr.length ? '<ul>' + arr.map(function (x) { return '<li>' + f(x) + '</li>'; }).join('') + '</ul>' : ''; };
+    var a = w.asked || {}, p = w.period || {};
+    var data = [];
+    if (a.total) data.push('в спринте закрыто ' + esc(a.done) + ' из ' + esc(a.total) + ' задач');
+    if (a.due) data.push('срок эпика ' + esc(/^\d{4}-\d{2}-\d{2}/.test(a.due) ? whyDate(a.due).slice(0, 5) : a.due));
+    if (a.kr) data.push('KR: ' + esc(a.kr));
+    if (a.obj) data.push('цель ' + esc(a.obj));
+    step('Вопрос координатора' + (p.since ? ' за период ' + whyDate(p.since) + ' — ' + whyDate(p.until) : ''),
+      '<div>«Что прошло за период по направлению и что это дало бизнесу» — эксперту зоны <b>' + esc(w.author || '') + '</b>' +
+      (p.askedAt ? ', ' + esc(whyDate(p.askedAt)) : '') + '.</div>' +
+      (data.length ? '<div class="why-meta">Данные координатора: ' + data.join(' · ') + '.</div>' : '') +
+      (w.closed && w.closed.length ? '<div class="why-meta">Закрыто в спринте к моменту итога: ' + w.closed.map(keyLink).join(', ') + '</div>' : '') +
+      (w.collectedAt ? '<div class="why-meta">Снимок Jira от ' + esc(whyDate(w.collectedAt)) + '.</div>' : ''));
+    step('Факты из памяти агента · ' + (w.facts || []).length, list(w.facts, function (f) {
+      return (f.date ? '<span class="why-meta">' + esc(whyDate(f.date)) + '</span> ' : '') +
+        (f.source ? '<span class="why-src">' + esc(WHY_SRC[f.source] || f.source) + '</span>' : '') + esc(f.what || '') +
+        (f.ref ? ' <span class="why-meta">(' + esc(f.ref) + ')</span>' : '');
+    }) || '<div class="why-none">Агент не привёл фактов.</div>');
+    step('Чего агент не знал', list(w.unknown, esc));
+    step('Что говорили бизнесу раньше', list(w.said, function (x) {
+      return (x.at ? '<span class="why-meta">' + esc(whyDate(x.at)) + '</span> ' : '') + '«' + esc(x.summary) + '»';
+    }));
+    step('Замечания PO к итогу', list(w.remarks, function (r) {
+      return '«' + esc(r.text) + '» <span class="why-meta">' + esc(r.by || '') + ' ' + esc(whyDate(r.at)) + ' · ' +
+        ({ open: 'ждёт агента', applied: 'учтено', declined: 'агент не согласен' }[r.state] || esc(r.state || '')) + '</span>' +
+        (r.reply ? '<div class="why-meta">Ответ агента: ' + esc(r.reply) + '</div>' : '');
+    }));
+    step('Образец тона — итоги, принятые PO', list(w.voice, function (v) { return '«' + esc(v) + '»'; }));
+    step('Уточнение координатора', list(w.clarified, esc));
+    step('Ход рассуждения агента', list(w.reasoning, esc) ||
+      '<div class="why-none">Агент не записал рассуждение — шаги появятся со следующего ответа координатору; вывод опирается на факты выше.</div>');
+    var r = w.result || {};
+    var who = w.status === 'accepted' ? 'принято PO' + (w.acceptedAt ? ' ' + whyDate(w.acceptedAt) : '') : 'мнение агента · ' + esc(w.author || '');
+    var po = w.poEdited ? Object.keys(w.poEdited).map(function (f) {
+      return ({ done: 'итог', next: '«Дальше»', blocker: 'блокер' }[f] || f) + ' ' + esc(whyDate(w.poEdited[f]));
+    }) : [];
+    step('Вывод', '<div class="why-result">' + esc(r.summary || '') +
+      (r.next ? '<div><span class="lbl">Дальше:</span> ' + esc(r.next) + '</div>' : '') +
+      (r.blocker ? '<div><span class="lbl">Блокер:</span> ' + esc(r.blocker) + '</div>' : '') + '</div>' +
+      '<div class="why-meta">' + who + ' · ' + esc(whyDate(w.at)) + '</div>' +
+      (po.length ? '<div class="why-meta">После агента PO поправил на слайде: ' + po.join(', ') + ' — на слайде слова PO.</div>' : ''));
+    step('Проверки', '<div class="why-meta">Итог прошёл проверки координатора и колоды: тон для бизнеса, опора «закрыто» на закрытые задачи, у блокера — от кого и к какому сроку.' +
+      (w.source ? ' Ответ агента целиком: <code>' + esc(w.source) + '</code>.' : '') + '</div>');
+    return '<div class="why">' +
+      (w.stale ? '<div class="why-warn">Данные направления изменились после итога — на слайде текст из данных, ниже — на чём агент писал прошлый итог.</div>' : '') +
+      (w.answerStale ? '<div class="why-warn">Эксперт не ответил вовремя — взят его прошлый ответ от ' + esc(whyDate(w.answerStale)) + '.</div>' : '') +
+      '<p class="why-lead">Какой контекст был у ИИ-агента, когда он писал «Итог спринта» по этому направлению.</p>' +
+      '<ol class="why-steps">' + steps.join('') + '</ol></div>';
+  }
+
   // ---------- направление: задачи спринта по статусам, активность — на том же экране ----------
   var ES_ORDER = ['blocked', 'progress', 'review', 'testing', 'open', 'done'];
   function openEpic(ref, tab) {
@@ -2151,9 +2229,12 @@
     storiesLabel.textContent = streamName(s);
     var tabs = [{ id: 'sprint', label: 'Задачи спринта', n: s.rows.length }];
     if (epic.epicKey) tabs.push({ id: 'scope', label: 'Весь эпик', n: (epic.scope || []).length });
+    var whyData = ((biz(ref.team).interpretation || {})[epic.epicKey || NO_EPIC] || {}).why;
+    tabs.push({ id: 'why', label: 'Почему такой итог', n: whyData ? (whyData.facts || []).length : 0 });
     sideTabs(tabs, state.tab || 'sprint', function (id, body) {
       state.tab = id;
       panelStack.classList.toggle('wide', id === 'sprint');
+      if (id === 'why') { body.innerHTML = whyHtml(ref, whyData); return; }
       if (id === 'scope') {
         if (!epic.scope) { body.innerHTML = '<div class="sidebar-empty">Объёма эпика в данных нет (params.epic_scope).</div>'; return; }
         var keep = storiesBody;            // renderScope рисует в storiesBody — подменяем на вкладку

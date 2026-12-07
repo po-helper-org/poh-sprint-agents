@@ -318,7 +318,8 @@ def render(cfg, data=None, file=None, output=None):
     teams = load_snapshot(Path(data).resolve() if data else cfg.data)
     path = Path(file).resolve() if file else cfg.business_data
     attached, stale = attach(teams, current_block(path), read_goals(path.parent / 'sprint-goals.json'))
-    interpreted = interp_mod.attach(teams, interp_mod.current(interp_mod.path_for(path)), interp_mod.po_slide_edits(path))
+    interpreted = interp_mod.attach(teams, interp_mod.current(interp_mod.path_for(path)), interp_mod.po_slide_edits(path),
+                                   interp_mod.path_for(path))
     notes_mod.attach(teams, notes_mod.path_for(cfg.business_data))
     out = build_mod.write_page(teams, TEMPLATE_PATH, Path(output).resolve() if output else cfg.business)
     parts = [f'бизнес-отчёт из снимка: команд {len(teams)}']
