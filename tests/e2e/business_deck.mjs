@@ -393,7 +393,7 @@ const typo = await p.evaluate(() => {
 check(/Arial/.test(typo.font) && typo.size === '14px', 'текст строки — Arial 14px (8 pt на слайде 16:9)');
 check(typo.lines.length === 2 && typo.lines.every(l => l.same) && /^Дальше: /.test(typo.lines[0].text) && /^Блокер: /.test(typo.lines[1].text),
       '«Дальше:» и «Блокер:» — обычный текст в строку: тот же цвет, кегль и начертание, без капса');
-check(rowCheck.done.startsWith('Метрики загрузчика собраны и на ревью') && rowCheck.blk === 'нет доступа к очереди событий смежной команды' &&
+check(rowCheck.done.startsWith('Видим нагрузку загрузчика заказов на метриках') && rowCheck.blk === 'нет доступа к очереди событий смежной команды' &&
       rowCheck.next === 'эскалация на синке команд в четверг', 'сводка агента: итог, блокер, след. шаг');
 check(/^(Закрыто|В работе): .+\.$|^Работа не начата\.$/.test(rowCheck.autoDone), 'без агента сводка — из данных: закрытые истории или что в работе');
 check(rowCheck.kr === 'KR 3.1 — платформа выдерживает пиковый сезон', 'строка — KR');
@@ -639,7 +639,7 @@ check((await p.textContent('[data-edit="sdone:platform:INIT-125"]')).endsWith('�
 p.once('dialog', d => d.accept());
 await viaMenu('deckReset');
 await p.waitForTimeout(200);
-check((await p.textContent('[data-edit="sdone:platform:INIT-125"]')).endsWith('приём не включён.'), '«Вернуть текст» возвращает исходный');
+check((await p.textContent('[data-edit="sdone:platform:INIT-125"]')).endsWith('включаем после проверки.'), '«Вернуть текст» возвращает исходный');
 await p.keyboard.press('Escape');
 check(await p.isVisible('#deck'), 'Esc колоду не закрывает: это сама страница');
 
