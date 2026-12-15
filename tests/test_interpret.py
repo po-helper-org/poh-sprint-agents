@@ -333,6 +333,21 @@ class InterpretTest(unittest.TestCase):
         self.assertEqual(['дейли 01.12 → партнёры шлют заказы сами'], w['reasoning'])
         self.assertIn('since', w['period'])
 
+    def test_legacy_percentage_uses_date_of_the_field(self):
+        path = self.ws.biz_file
+        st = business_mod.layers_mod.Store(path)
+        prefix = ('teams', self.slug, 'streams', self.e1)
+        self.team['burndown'] = {'start': '2026-12-02', 'end': '2026-12-16'}
+        with st.lock():
+            st.record([(prefix + ('readiness',), 95)], 0, 'PO', '2026-10-07T12:00:00+03:00')
+            st.record([(prefix + ('kr',), 'Текущая цель')], 1, 'PO', '2026-12-10T12:00:00+03:00')
+        def visible():
+            return business_mod.scoped_ratings(st.materialize(), [self.team], path)['teams'][self.slug]['streams'][self.e1]
+        self.assertNotIn('readiness', visible())
+        with st.lock():
+            st.record([(prefix + ('readiness',), 12)], 2, 'PO', '2026-12-11T12:00:00+03:00')
+        self.assertEqual(12, visible()['readiness'])
+
     def test_percentages_follow_sprint_even_for_same_epic(self):
         cfg = business_mod.ins.load_config(self.ws.config)
         original_data = cfg.data.read_bytes()

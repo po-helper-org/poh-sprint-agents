@@ -92,13 +92,13 @@ const openBasket = async () => { if (!(await p.isVisible('#notesPanel'))) await 
 check(await p.$('#notesExport') === null && await p.$('#clog') === null && await p.$('.note-area') === null,
       'ни заметок-файлов, ни лога над таблицей');
 check(await p.isHidden('#notesPanel'), 'корзина закрыта, пока её не открыли');
-check(await count() === '2', 'заметки прошлой версии перенесены в корзину');
+check(await count() === '0', 'заметки прошлой версии без спринта остались в архиве');
 
 // заметка без привязки — из корзины
 await openBasket();
 await p.fill('#nText', 'Истории по SEO нет в спринте');
 await p.press('#nText', 'Enter');
-check(await count() === '3', 'заметка без привязки добавляется из корзины');
+check(await count() === '1', 'заметка без привязки добавляется из корзины');
 check((await p.inputValue('#nText')) === '', 'поле очищается после добавления');
 
 // привязка из корзины: ключ из отчёта и ключ вне отчёта
@@ -125,7 +125,7 @@ check(prompt.includes('[без привязки] Истории SEO-77 нет в
       'заметку можно отредактировать и отвязать');
 check((await p.getAttribute('.nrow >> nth=-1', 'title')).includes('изменено'), 'у изменённой заметки время правки в подсказке');
 check(await p.$('.nrow >> nth=-1 >> .nref-line') === null, 'у заметки без привязки нет подписи сущности');
-check((await p.textContent('.nrow >> nth=0 >> .nref-line')).startsWith(epicKey), 'у привязанной заметки подпись с ключом');
+check((await p.textContent('.nrow >> nth=1 >> .nref-line')).startsWith(epicKey), 'у привязанной заметки подпись с ключом');
 const hidden = await p.$eval('.nrow >> nth=0 >> .nacts', el => getComputedStyle(el).opacity);
 await p.hover('.nrow >> nth=0'); await p.waitForTimeout(200);
 const shown = await p.$eval('.nrow >> nth=0 >> .nacts', el => getComputedStyle(el).opacity);
@@ -156,7 +156,7 @@ await p.keyboard.press('Escape');
 
 // промт и копирование
 await openBasket();
-check(await count() === '7', 'все заметки в корзине');
+check(await count() === '5', 'все заметки в корзине');
 await p.click('#copyBtn');
 await p.waitForTimeout(150);
 const text = await p.evaluate(() => navigator.clipboard.readText());
@@ -168,9 +168,9 @@ check(/\[История INIT-\d+ «.+» · эпик .* · приоритет \S+
 // удаление и перезагрузка
 await p.hover('.nrow >> nth=0');
 await p.click('.nrow >> nth=0 >> [data-del]');
-check(await count() === '6', 'заметка удаляется');
+check(await count() === '4', 'заметка удаляется');
 await p.reload();
-check(await count() === '6', 'корзина переживает перезагрузку, перенос не повторяется');
+check(await count() === '4', 'корзина переживает перезагрузку, перенос не повторяется');
 
 // приоритеты у эпиков, историй и подзадач
 check((await p.$$('#tableBody .prio[title^="Приоритет:"]')).length > 0, 'приоритет у эпиков в таблице');

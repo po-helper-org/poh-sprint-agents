@@ -1092,7 +1092,7 @@
 
   function initCell(s, id) {
     var g = s.init;
-    var rating = s.ai.initiativeProgress, rated = typeof rating === 'number';
+    var rating = (s.ai || {}).initiativeProgress, rated = typeof rating === 'number';
     var attr = s.epic.epicKey ? metricAttr('initiativeProgress', g && g.pct, rating) : '';
     if (!g && rated) return '<td class="init"' + attr + '><span class="ini-pct">' + rating +
       '%</span><small class="res-po"> оценка PO</small><div class="ini-bar">' + percentBar(rating) + '</div></td>';
