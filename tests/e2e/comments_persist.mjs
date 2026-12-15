@@ -1,4 +1,4 @@
-// E2E: комментарии отчёта не пропадают — ни при перезагрузке, ни при смене спринта,
+// E2E: комментарии текущего спринта не пропадают ни при перезагрузке,
 // ни при битой записи, ни после очистки localStorage (копия в IndexedDB). Корзина
 // показывает комментарии всех команд, а не только первой открытой.
 //
@@ -63,7 +63,8 @@ await p.evaluate(slug => localStorage.setItem('actual-sprint:' + slug + ':commen
   JSON.stringify([{ id: 'old1', at: '2026-01-01T10:00:00Z', target: { kind: 'general' }, text: 'Комментарий прошлого спринта' }])), teams[0]);
 await open();
 s = await panel();
-check(s.n === base + 3 && s.text.includes('Комментарий прошлого спринта'), 'комментарии прошлых спринтов видны после смены спринта');
+check(s.n === base + 2 && !s.text.includes('Комментарий прошлого спринта') && !s.prompt.includes('Комментарий прошлого спринта'),
+      'замечание прошлого спринта исключено из корзины и промта');
 check(await p.evaluate(slug => !!localStorage.getItem('actual-sprint:' + slug + ':comments:Спринт 1'), teams[0]),
       'старые ключи не удаляются');
 

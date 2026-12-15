@@ -186,8 +186,7 @@ def write(teams, path, slug, entries, author, remark_updates=None, now=None, exp
         cur = doc['teams'].get(slug) or {}
         sprint = team.get('sprintName') or ''
         if cur.get('sprint') != sprint:            # новый спринт — новые итоги; прошлые остаются в истории
-            cur = {'sprint': sprint, 'directions': {},
-                   'remarks': [r for r in cur.get('remarks') or [] if r.get('state') == 'open']}
+            cur = {'sprint': sprint, 'directions': {}}
         cur.setdefault('directions', {})
         remarks = cur.get('remarks') or []
         open_for = {r['epic'] for r in remarks if r.get('state') == 'open'}
@@ -384,6 +383,8 @@ def remark(path, slug, epic, text, by, field=None, now=None, sprint=''):
         doc = current(path)
         doc.setdefault('teams', {})
         cur = doc['teams'].setdefault(slug, {'sprint': sprint, 'directions': {}})
+        if sprint and cur.get('sprint') != sprint:
+            cur = doc['teams'][slug] = {'sprint': sprint, 'directions': {}}
         r = {'id': 'r' + uuid.uuid4().hex[:8], 'epic': epic, 'text': text.strip(), 'by': by,
              'at': now or _now(), 'state': 'open'}
         if field:
@@ -447,7 +448,7 @@ def why(team, epic, d, doc=None, path=None, answer=None, po_fields=None):
         said = [{'at': '', 'summary': s} for s in asked.get('said') or [] if isinstance(s, str)]
     remarks = [{k: r.get(k) for k in ('text', 'by', 'at', 'state', 'reply') if r.get(k)}
                for r in (((doc or {}).get('teams') or {}).get(team['slug']) or {}).get('remarks') or []
-               if r.get('epic') == epic]
+               if r.get('epic') == epic and doc['teams'][team['slug']].get('sprint') == team.get('sprintName')]
     out = {'author': d.get('author'), 'at': d.get('at'), 'status': d.get('status'),
            'stale': basis.get('epicHash') != epic_hash(team, epic), 'collectedAt': basis.get('collectedAt'),
            'closed': basis.get('closed') or [], 'facts': facts, 'unknown': a.get('unknown') or [],
@@ -586,8 +587,11 @@ def voice(doc, slug, limit=3):
     return [d['summary'] for d in dirs.values() if d.get('status') == 'accepted'][:limit]
 
 
-def open_remarks(doc, slug):
-    return [r for r in (((doc or {}).get('teams') or {}).get(slug) or {}).get('remarks') or [] if r.get('state') == 'open']
+def open_remarks(doc, slug, sprint=None):
+    cur = ((doc or {}).get('teams') or {}).get(slug) or {}
+    if sprint is not None and cur.get('sprint') != sprint:
+        return []
+    return [r for r in cur.get('remarks') or [] if r.get('state') == 'open']
 
 
 def status_rows(teams, doc):

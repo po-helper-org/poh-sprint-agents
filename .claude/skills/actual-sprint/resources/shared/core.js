@@ -174,7 +174,7 @@
   // любой ключ вне отчёта) — чтобы LLM сразу понимала, о чём речь.
   // Хранение — браузер, своя корзина у каждой команды. Комментарий не пропадает,
   // пока PO не удалит его сам:
-  //   • ключ без имени спринта — смена спринта или версии файла корзину не обнуляет
+  //   • храним историю под ключом команды; в корзине и промте только текущий спринт
   //     (спринт записан в самом комментарии); корзины старого формата
   //     «…:comments:<спринт>» один раз вливаются и не удаляются;
   //   • битая запись не затирается: сырое значение уходит в «…:corrupt:<время>»;
@@ -204,7 +204,7 @@
     return out.sort();
   }
 
-  function loadComments() {
+  function loadAllComments() {
     var key = commentsKey(), list;
     var raw = lsGet(key);
     try { list = parseList(raw); }
@@ -240,7 +240,14 @@
     idbPut(key, text);
   }
 
-  function saveComments(list) { writeComments(list); }
+  function loadComments() {
+    return loadAllComments().filter(function (c) { return c.sprint === team.sprintName; });
+  }
+
+  function saveComments(list) {
+    var archive = loadAllComments().filter(function (c) { return c.sprint !== team.sprintName; });
+    writeComments(archive.concat(list));
+  }
 
   // --- копия корзины в IndexedDB: переживает очистку localStorage
   var IDB_NAME = 'actual-sprint-comments';

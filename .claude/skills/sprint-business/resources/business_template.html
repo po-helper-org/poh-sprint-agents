@@ -726,6 +726,7 @@
       (blocked.length ? ', в блоке ' + blocked.length : '') + (behind.length ? ', не закрыто ' + behind.length : '');
     // готовность по оценке PO (streams.*.readiness) — главная цифра строки: PO видит
     // остаток работ, которого нет в задачах (релизный цикл, демо); расчёт — в подсказке
+    s.calculatedResult = s.pct;
     if (typeof s.ai.readiness === 'number') {
       s.how = 'оценка PO: ' + s.ai.readiness + '%; по задачам спринта — ' + s.pct + '% (' + s.how + ')';
       s.pct = s.ai.readiness;
@@ -1053,6 +1054,14 @@
     if (m.stale) return '<div class="interp-mark stale" title="Данные направления изменились после итога агента — текст выше из данных">данные свежее итога · ' + esc(m.author || '') + ' · ' + esc(dm) + '</div>';
     return '<div class="interp-mark">' + (m.status === 'accepted' ? 'принято PO' : 'мнение агента · ' + esc(m.author || '')) + ' · ' + esc(dm) + '</div>';
   }
+  function metricAttr(metric, calculated, override) {
+    return ' tabindex="0" data-metric="' + metric + '" data-calculated="' + (calculated == null ? '' : calculated) +
+      '" data-override="' + (typeof override === 'number' ? override : '') +
+      '" title="Двойной клик или Enter — изменить оценку PO на этот спринт"';
+  }
+  function percentBar(pct) {
+    return '<i style="width:' + pct + '%;background:var(--c-done)"></i>';
+  }
   function epicRow(t, s) {
     var e = s.epic, key = e.epicKey || NO_EPIC, id = 'e' + Object.keys(deckRefs).length;
     deckRefs[id] = { team: t, epic: e, stream: s };
@@ -1074,8 +1083,8 @@
           ed('sdone:' + t.slug + ':' + key, s.text.done, 'div') +
         (s.text.next ? '<div class="ln"><span class="lbl">Дальше:</span> ' + ed('snext:' + t.slug + ':' + key, s.text.next, 'span') + '</div>' : '') +
         (s.text.blocker ? '<div class="ln ln-blk"><span class="lbl">Блокер:</span> ' + ed('sblk:' + t.slug + ':' + key, s.text.blocker) + '</div>' : '')) + interpMark(t, key) + '</td>' +
-      '<td class="result"><span>' + s.pct + '%</span>' + (s.byPo ? '<small class="res-po"> оценка PO</small>' : '') +
-        '<div class="res-bar" title="' + esc(tip) + '">' + bar + '</div>' +
+      '<td class="result"' + metricAttr('readiness', s.calculatedResult, s.ai.readiness) + '><span>' + s.pct + '%</span>' + (s.byPo ? '<small class="res-po"> оценка PO</small>' : '') +
+        '<div class="res-bar" title="' + esc(tip) + '">' + (s.byPo ? percentBar(s.pct) : bar) + '</div>' +
         (s.showBlk ? '<button type="button" class="blk-badge" data-blk="' + id + '" title="' +
           esc(s.blocked.map(function (r) { return r.st.key + ' · ' + r.st.title + (r.blocker ? ' — ' + r.blocker : ''); }).join('\n')) +
           '">🛑 блокаторы: ' + s.blocked.length + '</button>' : '') + '</td>' + initCell(s, id) + '</tr>';
@@ -1083,7 +1092,11 @@
 
   function initCell(s, id) {
     var g = s.init;
-    if (!g) return '<td class="init"><span class="ini-none" title="' + (s.epic.epicKey ? 'Объёма эпика в данных нет (params.epic_scope)' : 'Истории вне эпиков') + '">—</span></td>';
+    var rating = s.ai.initiativeProgress, rated = typeof rating === 'number';
+    var attr = s.epic.epicKey ? metricAttr('initiativeProgress', g && g.pct, rating) : '';
+    if (!g && rated) return '<td class="init"' + attr + '><span class="ini-pct">' + rating +
+      '%</span><small class="res-po"> оценка PO</small><div class="ini-bar">' + percentBar(rating) + '</div></td>';
+    if (!g) return '<td class="init"' + attr + '><span class="ini-none" title="' + (s.epic.epicKey ? 'Объёма эпика в данных нет (params.epic_scope)' : 'Истории вне эпиков') + '">—</span></td>';
     var bar = INI_SEGS.map(function (x) {
       return g.n[x.id] ? '<i data-seg="' + x.id + '" style="flex:' + g.n[x.id] + ';background:' + x.color + '"></i>' : '';
     }).join('');
@@ -1096,11 +1109,12 @@
       INI_SEGS.filter(function (x) { return x.id !== 'blocked'; }).map(function (x) {
         return x.label + ' ' + g.n[x.id] + (x.id === 'progress' && g.n.blocked ? ' (+ в блоке ' + g.n.blocked + ')' : '');
       }).join(' · ') + (g.sp.all ? ' · SP: ' + fmtNum(g.sp.done) + ' из ' + fmtNum(g.sp.all) : '')].join('\n');
-    return '<td class="init" data-init="' + id + '" title="Весь эпик: сгорание, сроки, что осталось">' +
-      '<span class="ini-pct' + (g.late || g.overdue ? ' late' : '') + '">' + g.pct + '%</span>' +
-      (g.delta !== null ? '<span class="ini-delta' + (g.inSprint ? '' : ' zero') + '" title="вклад спринта: в этом спринте закрыто ' +
+    return '<td class="init" data-init="' + id + '"' + attr + '>' +
+      '<span class="ini-pct' + (g.late || g.overdue ? ' late' : '') + '">' + (rated ? rating : g.pct) + '%</span>' +
+      (rated ? '<small class="res-po"> оценка PO</small>' : '') +
+      (!rated && g.delta !== null ? '<span class="ini-delta' + (g.inSprint ? '' : ' zero') + '" title="вклад спринта: в этом спринте закрыто ' +
         g.inSprint + ' ' + plural(g.inSprint, 'задача', 'задачи', 'задач') + ' эпика из ' + g.total + '">(+' + g.delta + '%)</span>' : '') +
-      '<div class="ini-bar" title="' + esc(tip) + '">' + bar + '</div></td>';
+      '<div class="ini-bar" title="' + esc(tip) + '">' + (rated ? percentBar(rating) : bar) + '</div></td>';
   }
 
   function objSlide(t, g, page, part, parts) {
