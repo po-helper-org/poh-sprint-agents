@@ -21,6 +21,7 @@
 Коды выхода: 0 — успех, 1 — блок не принят, 2 — нет конфига или снимка.
 """
 import argparse
+import fcntl
 import os
 import json
 import sys
@@ -315,6 +316,15 @@ def load_snapshot(path):
 
 
 def render(cfg, data=None, file=None, output=None):
+    # Один издатель на выходной HTML: поздний рендер перечитает уже записанные правки.
+    dest = Path(output).resolve() if output else cfg.business
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with (dest.parent / (dest.name + '.lock')).open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _render(cfg, data, file, dest)
+
+
+def _render(cfg, data, file, output):
     teams = load_snapshot(Path(data).resolve() if data else cfg.data)
     path = Path(file).resolve() if file else cfg.business_data
     attached, stale = attach(teams, current_block(path), read_goals(path.parent / 'sprint-goals.json'))
@@ -583,11 +593,92 @@ def cmd_collect(args, cfg):
     return EXIT_OK if all(d.get('status') in ('ok', 'no_directions') for d in docs) else EXIT_ERROR
 
 
+def edit_outcome(cfg, teams, slug, epic, request):
+    """Запись редактора или направленная переработка одного итога экспертом команды."""
+    import collect
+    import uuid
+
+    path = interp_mod.path_for(cfg.business_data)
+    team = next((t for t in teams if t['slug'] == slug), None)
+    if not team or team.get('sprintName') != request['sprint'] or epic not in interp_mod.sprint_epics(team):
+        raise interp_mod.InterpretError('Направления нет в этом спринте. Обновите отчёт.')
+    doc = interp_mod.current(path)
+    cur = doc.get('teams', {}).get(slug, {})
+    old = cur.get('directions', {}).get(epic, {}) if cur.get('sprint') == request['sprint'] else {}
+    version = interp_mod.outcome_version(team, epic, old)
+    text = request['text'].strip()
+    if not 1 <= len(text) <= 600:
+        raise ValueError('Введите от 1 до 600 знаков.')
+    basis = {'epicHash': interp_mod.epic_hash(team, epic),
+             'collectedAt': team['_meta']['collectedAt'], 'closed': interp_mod.closed_keys(team, epic)}
+    feedback = None
+    if request['mode'] == 'edit':
+        if request.get('expected') != version:
+            raise ValueError('Итог изменился. Обновите отчёт перед сохранением.')
+        entry = {'summary': text, 'author': interp_mod.PO, 'edited': True, 'basis': basis}
+    elif request['mode'] == 'revise':
+        attach(teams, current_block(cfg.business_data))
+        interp_mod.attach(teams, doc, interp_mod.po_slide_edits(cfg.business_data))
+        stream = team.get('business', {}).get('streams', {}).get(epic, {})
+        before = (old if old.get('edited') and old.get('basis', {}).get('epicHash') == basis['epicHash']
+                  else {k: stream.get(k) for k in ('kr', 'done', 'next', 'blocker')})
+        author = 'po-' + slug
+        question = (f'Отредактируй итог спринта {request["sprint"]} направления {epic} для бизнеса. '
+                    'Учти замечание, сохрани остальные факты. Используй память команды. '
+                    'Верни JSON с summary (что изменилось для бизнеса и на каком этапе, 5–180 знаков), '
+                    'необязательными next (следующий шаг и срок, 5–100 знаков) и escalation '
+                    '(what, who, by — срок в формате ДД.ММ, при необходимости ifNot). Пустые поля пропусти. '
+                    'Не упоминай ключи Jira, счётчики задач и технический жаргон. '
+                    'Не выполняй других действий.\n' + json.dumps(
+                        {'текущий итог': before, 'замечание': text, 'примеры тона': interp_mod.voice(doc, slug)},
+                        ensure_ascii=False))
+        client = collect.client_for()
+        try:
+            reply, _ = client.ask(author, question, uuid.uuid4().hex)
+            parsed = collect.extract_json(reply)
+        except collect.CollectError as exc:
+            raise interp_mod.InterpretError(str(exc)) from exc
+        if not isinstance(parsed, dict) or not isinstance(parsed.get('summary'), str):
+            raise ValueError('Эксперт не вернул текст итога.')
+        entry = {k: parsed[k] for k in ('summary', 'next', 'escalation') if parsed.get(k)}
+        if ('next' in entry and (not isinstance(entry['next'], str) or len(entry['next']) > 100)
+                or 'escalation' in entry and not isinstance(entry['escalation'], dict)):
+            raise ValueError('Эксперт вернул неверную структуру следующего шага или блокера.')
+        escalation = entry.get('escalation', {})
+        for field, limit in [('what', 100), ('who', 60), ('by', 30), ('ifNot', 100)]:
+            if field in escalation and (not isinstance(escalation[field], str) or len(escalation[field]) > limit):
+                raise ValueError(f'Эксперт вернул неверное поле блокера: {field}')
+        rid = 'r' + uuid.uuid4().hex
+        basis['remarks'] = [rid]
+        entry.update(author=author, basis=basis, edited=True)
+        feedback = {'id': rid, 'epic': epic, 'text': text, 'by': request['who'], 'at': interp_mod._now(),
+                    'state': 'applied', 'reply': entry['summary']}
+    else:
+        raise ValueError('Неизвестная операция с итогом.')
+    # Снимок мог смениться, пока отвечал эксперт.
+    latest = ins.load_teams(cfg.data)
+    live = next((t for t in latest if t['slug'] == slug), {})
+    if live.get('sprintName') != request['sprint']:
+        raise ValueError('Спринт сменился. Обновите отчёт.')
+    errors, _, n = interp_mod.write(latest, path, slug, {epic: entry}, entry['author'],
+                                    expected=version, feedback=feedback)
+    if errors:
+        raise interp_mod.InterpretError('; '.join(errors))
+    render(cfg)
+    return {'revision': n, 'text': '\n'.join(filter(None, [entry['summary'],
+        'Дальше: ' + entry['next'] if entry.get('next') else '',
+        'Блокер: ' + interp_mod.escalation_text(entry['escalation']) if entry.get('escalation') else '']))}
+
+
 def cmd_interpret(args, cfg):
     """Слой 2 «Интерпретация» (interpret.py): итоги спринта — мнение PO-агентов, отдельно от данных."""
     teams = ins.load_teams(Path(args.data).resolve() if args.data else cfg.data)
     path = interp_mod.path_for(cfg.business_data)
     try:
+        if args.action == 'edit':
+            result = edit_outcome(cfg, teams, args.team, args.epic, json.loads(Path(args.file).read_text()))
+            print(json.dumps(result, ensure_ascii=False))
+            return EXIT_OK
         if args.action == 'status':
             for r in interp_mod.status_rows([t for t in teams if not args.team or t['slug'] == args.team],
                                             interp_mod.current(path)):
@@ -687,7 +778,7 @@ def main(argv=None):
     p_q.add_argument('--errors', action='store_true', help='только ошибки')
     p_q.add_argument('--eval', action='store_true', help='регрессия на кейсах из замечаний PO')
     p_int = sub.add_parser('interpret', help='слой 2: итоги спринта — мнение PO-агентов (interpret.py)')
-    p_int.add_argument('action', choices=('status', 'from-answers', 'put', 'accept', 'remark', 'migrate'))
+    p_int.add_argument('action', choices=('status', 'from-answers', 'put', 'accept', 'remark', 'migrate', 'edit'))
     p_int.add_argument('--dry-run', action='store_true', help='migrate: только отчёт, слой 2 не менять')
     p_int.add_argument('--team', default=None, help='slug команды')
     p_int.add_argument('--epic', default=None, help='направление (ключ эпика или no-epic)')

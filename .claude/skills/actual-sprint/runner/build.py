@@ -56,7 +56,7 @@ def attach_notes(teams, notes):
 
 # Поля, которые runner кладёт поверх данных сборщика: в хеш данных они не входят,
 # иначе инсайды «устаревали» бы от собственного встраивания и от правки заметок.
-OVERLAY_FIELDS = ('notes', 'insights', 'business', 'blockers', 'groom')
+OVERLAY_FIELDS = ('notes', 'insights', 'business', 'blockers', 'groom', 'outcomeVersions')
 
 
 def attach_blockers(teams):

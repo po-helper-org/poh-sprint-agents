@@ -1067,10 +1067,13 @@
       ctxAttr(e.epicKey ? epicTarget(e) : { kind: 'general', title: 'Вне эпиков' }) + ' title="Истории спринта и весь эпик">' +
       '<td class="task">' + name + '</td>' +
       // одна гарнитура и один кегль: итог, «Дальше:», «Блокер:» — обычный текст в строку
-      '<td class="sum">' + ed('sdone:' + t.slug + ':' + key, s.text.done, 'div') +
+      '<td class="sum" tabindex="0" title="Двойной клик или Enter — изменить итог спринта"' +
+        ctxAttr({ kind: 'outcome', key: key, title: 'Итог спринта · ' + streamName(s), epicKey: key }) + '>' +
+        ((biz(t).interpretation || {})[key] && biz(t).interpretation[key].editedText ?
+          '<div style="white-space:pre-line">' + esc(biz(t).interpretation[key].editedText) + '</div>' :
+          ed('sdone:' + t.slug + ':' + key, s.text.done, 'div') +
         (s.text.next ? '<div class="ln"><span class="lbl">Дальше:</span> ' + ed('snext:' + t.slug + ':' + key, s.text.next, 'span') + '</div>' : '') +
-        (s.text.blocker ? '<div class="ln ln-blk"><span class="lbl">Блокер:</span> ' + ed('sblk:' + t.slug + ':' + key, s.text.blocker) + '</div>' : '') +
-        interpMark(t, key) + '</td>' +
+        (s.text.blocker ? '<div class="ln ln-blk"><span class="lbl">Блокер:</span> ' + ed('sblk:' + t.slug + ':' + key, s.text.blocker) + '</div>' : '')) + interpMark(t, key) + '</td>' +
       '<td class="result"><span>' + s.pct + '%</span>' + (s.byPo ? '<small class="res-po"> оценка PO</small>' : '') +
         '<div class="res-bar" title="' + esc(tip) + '">' + bar + '</div>' +
         (s.showBlk ? '<button type="button" class="blk-badge" data-blk="' + id + '" title="' +
