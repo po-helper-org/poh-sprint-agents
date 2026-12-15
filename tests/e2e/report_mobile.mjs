@@ -82,9 +82,10 @@ check(await p.isVisible('#cpop'), 'долгое нажатие на эпик о�
 check(!(await panelOpen()), 'и не открывает панель эпика');
 check((await p.textContent('#cpopTarget')).includes('Единый каталог позиций'), 'заметка привязана к нажатому эпику');
 check(await p.locator('#cpopText').getAttribute('placeholder') === 'Заметка', 'без подсказки про Enter и Esc');
+const beforeSave = Number(await p.textContent('#cCount'));
 await p.fill('#cpopText', 'Заметка с телефона');
 await p.tap('#cpopSave');
-check(await p.isHidden('#cpop') && (await p.textContent('#cCount')).trim() === '3', 'заметка сохраняется кнопкой');
+check(await p.isHidden('#cpop') && Number(await p.textContent('#cCount')) === beforeSave + 1, 'заметка сохраняется кнопкой');
 
 // тап по строке — панель на весь экран
 await p.tap('#tableBody tr >> nth=0');
