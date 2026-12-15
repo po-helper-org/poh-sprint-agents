@@ -478,6 +478,26 @@ check(look.itemBorder === '0px' && look.itemLeft === '0px', 'задачи сле
 check(look.tabBorder === '0px', 'вкладки — подчёркиванием, без рамок-таблеток');
 check(look.statusBorder === '0px' && look.chartBorder === '0px' && !look.legend, 'статусы в ленте — текстом без рамок; график без рамки и легенды');
 check(look.oneLine === true, 'событие подзадачи — одна строка: «ключ подзадача · Было → Стало»');
+// Правый клик по соседней задаче должен сохранить её контекст при другой открытой карточке.
+const otherTask = p.locator('#storiesBody .kl-item:not(.on)').first();
+const otherKey = (await otherTask.locator('.kl-meta').innerText()).split(' · ')[0].trim().match(/^\S+-\d+/)[0];
+const detailKey = await p.locator('.kr-detail .cbox').getAttribute('data-key');
+await otherTask.locator('.kl-title').click({ button: 'right' });
+check(otherKey !== detailKey && (await p.locator('#cpopTarget').innerText()).includes(otherKey),
+      'форма комментария указывает на задачу под курсором при другой открытой карточке');
+await p.locator('#cpopText').fill('Комментарий к соседней задаче');
+await p.locator('#cpopSave').click();
+const savedContext = await p.evaluate(key => {
+  const note = loadComments().find(c => c.text === 'Комментарий к соседней задаче');
+  const epic = team.epics.find(e => e.stories.some(st => st.key === key));
+  const st = epic.stories.find(st => st.key === key);
+  return note && note.target.key === key && note.target.title === st.title && note.target.epicKey === epic.epicKey &&
+    note.target.assignee === (st.assignee || null) && note.target.status === st.status && note.sprint === team.sprintName;
+}, otherKey);
+check(savedContext, 'сохранились ключ, название, эпик, статус, исполнитель и спринт задачи под курсором');
+await p.locator('.kr-detail .kd-title').click({ button: 'right' });
+check((await p.locator('#cpopTarget').innerText()).includes(detailKey), 'правый клик по заголовку справа указывает на открытую задачу');
+await p.locator('#cpopCancel').click();
 const kc = await cbox('#storiesBody .kr-detail', 'Перевести в «Готово», ревью принято');
 check(kc.added && kc.target === kc.key && kc.text === 'Перевести в «Готово», ревью принято' && kc.shown && kc.empty && kc.count > 0,
       'в сайдбаре эпика у выбранной задачи — поле комментария: заметка в корзине с привязкой к задаче и видна под задачей');

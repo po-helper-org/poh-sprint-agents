@@ -780,14 +780,15 @@
     var el = e.target.closest && e.target.closest('[data-ctx]');
     if (!el || !ctxTargets[el.dataset.ctx]) return;
     var t = e.touches[0];
-    press = { el: el, x: t.clientX, y: t.clientY };
+    press = { el: el, origin: e.target, x: t.clientX, y: t.clientY };
     el.classList.add('pressing');
     press.timer = setTimeout(function () {
-      var target = ctxTargets[el.dataset.ctx];
       var at = press;
       cancelPress();
       swallowNextRelease = true;
-      openCommentPopup(target, at.x, at.y);
+      at.origin.dispatchEvent(new MouseEvent('contextmenu', {
+        bubbles: true, cancelable: true, button: 2, clientX: at.x, clientY: at.y
+      }));
     }, LONG_PRESS_MS);
   }, { passive: true });
   document.addEventListener('touchmove', function (e) {
@@ -861,8 +862,9 @@
 
     var row = document.createElement('div');
     row.className = 'story-row';
+    row.dataset.ctx = ctxId(itemTarget('story', story, epic));
     row.innerHTML =
-      '<div class="story-title-wrap"' + ctxAttr(itemTarget('story', story, epic)) + '>' +
+      '<div class="story-title-wrap">' +
         '<button class="story-toggle" ' + (hasSubtasks ? '' : 'disabled') + '>▶</button>' +
         prioHtml(story.priority) +
         whoHtml(story.assignee) +
@@ -880,7 +882,8 @@
     (story.subtasks || []).forEach(function (sub) {
       var subRow = document.createElement('div');
       subRow.className = 'sub-item';
-      subRow.innerHTML = '<span class="story-title-wrap"' + ctxAttr(itemTarget('subtask', sub, epic)) + '>' +
+      subRow.dataset.ctx = ctxId(itemTarget('subtask', sub, epic));
+      subRow.innerHTML = '<span class="story-title-wrap">' +
         prioHtml(sub.priority) +
         whoHtml(sub.assignee) +
         '<a href="' + jiraUrl(sub.key) + '" target="_blank" rel="noopener">' + esc(sub.key) + ' — ' + esc(sub.summary) + '</a>' +

@@ -2282,7 +2282,7 @@
         return '<div class="kl-group b-' + b + '"><div class="kl-head">' + esc(label[b] || b) + ' · ' + items.length + '</div>' +
           items.map(function (x) {
             var r = x.r;
-            return '<button type="button" class="kl-item ' + r.r.cls + (state.open === r.st.key ? ' on' : '') + '" data-i="' + x.i + '">' +
+            return '<button type="button" class="kl-item ' + r.r.cls + (state.open === r.st.key ? ' on' : '') + '" data-i="' + x.i + '"' + ctxAttr(r.target) + '>' +
               '<span class="kl-title">' + esc(cleanTitle(r.st.title)) + '</span>' +
               '<span class="kl-meta">' + esc(r.st.key) + (r.st.assignee ? ' · ' + esc(shortName(r.st.assignee)) : '') + '<b>' + r.r.pct + '%</b></span></button>';
           }).join('') + '</div>';
@@ -2290,13 +2290,13 @@
       var cur = rows.find(function (x) { return x.r.st.key === state.open; });
       var detail = cur ? (function (r) {
         var ev = withTeam(ref.team, function () { return storyEvents(r.st); });
-        return '<div class="kd-head"><div class="kd-title">' + esc(r.st.title) + '</div>' +
+        return '<div' + ctxAttr(r.target) + '><div class="kd-head"><div class="kd-title">' + esc(r.st.title) + '</div>' +
           '<div class="kd-meta">' + keyLink(r.st.key) + ' · ' + esc(r.st.status) + (r.st.assignee ? ' · ' + esc(shortName(r.st.assignee)) : '') +
             ' · ' + r.r.flag + r.r.pct + '%</div></div>' +
           '<div class="kd-text">' + esc(r.done) + '</div>' +
           (r.next ? '<div class="ln"><span class="lbl">Дальше:</span> ' + esc(r.next) + '</div>' : '') +
           (r.blocker ? '<div class="ln ln-blk"><span class="lbl">Блокер:</span> ' + esc(r.blocker) + '</div>' : '') +
-          cboxHtml(r.target) +
+          '</div>' + cboxHtml(r.target) +
           '<div class="kd-act">' + withTeam(ref.team, function () { return storyCalendar(r.st, ev) + storyFeedHtml(r.st, ev); }) + '</div>';
       })(cur.r) : '<div class="sidebar-empty">Выберите задачу слева.</div>';
       body.innerHTML = '<div class="kr2"><div class="kr-list">' + list + '</div><div class="kr-detail">' + detail + '</div></div>';
@@ -2607,7 +2607,12 @@
 
 
   // метки комментариев — на слайдах
-  function pageMarks() { refreshDeckMarks(); }
+  function pageMarks() {
+    refreshDeckMarks();
+    storiesBody.querySelectorAll('.cbox').forEach(function (box) {
+      box.querySelector('.cbox-list').innerHTML = cboxListHtml(box.dataset.key);
+    });
+  }
 
   function switchTeam(slug) {
     useTeam(slug);
