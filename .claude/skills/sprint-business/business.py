@@ -296,6 +296,37 @@ def attach(teams, doc, goals=None):
     return attached, stale
 
 
+METRICS = ('readiness', 'initiativeProgress')
+
+
+def scoped_ratings(doc, teams, path):
+    """Раньше сохраняли только число. Для таких записей проверяем дату изменения именно этого поля."""
+    if not doc:
+        return doc
+    dates = {}
+    for version in layers_mod.Store(path).versions():
+        for field, _ in version['patch']:
+            if field[-1] in METRICS:
+                dates[tuple(field)] = version['at'][:10]
+    for team in teams:
+        slug = team['slug']
+        entry = doc.get('teams', {}).get(slug, {})
+        period = team.get('burndown') or {}
+        for epic, stream in entry.get('streams', {}).items():
+            for metric in METRICS:
+                if metric not in stream:
+                    continue
+                scope = stream.get(metric + 'Sprint')
+                date = dates.get(('teams', slug, 'streams', epic, metric))
+                if scope:
+                    active = scope == team.get('sprintName')
+                else:
+                    active = date and period.get('start') and period['start'][:10] <= date <= (period.get('end') or '')[:10]
+                if not active:
+                    stream.pop(metric)
+    return doc
+
+
 def current_block(path):
     """Итог слоёв, если история есть; иначе — сам файл (блок до версий)."""
     store = layers_mod.Store(path)
@@ -327,7 +358,8 @@ def render(cfg, data=None, file=None, output=None):
 def _render(cfg, data, file, output):
     teams = load_snapshot(Path(data).resolve() if data else cfg.data)
     path = Path(file).resolve() if file else cfg.business_data
-    attached, stale = attach(teams, current_block(path), read_goals(path.parent / 'sprint-goals.json'))
+    block = scoped_ratings(current_block(path), teams, path)
+    attached, stale = attach(teams, block, read_goals(path.parent / 'sprint-goals.json'))
     interpreted = interp_mod.attach(teams, interp_mod.current(interp_mod.path_for(path)), interp_mod.po_slide_edits(path),
                                    interp_mod.path_for(path))
     notes_mod.attach(teams, notes_mod.path_for(cfg.business_data))
@@ -373,7 +405,30 @@ def prepare(teams, path, draft=None):
     view = prune(merged, teams, keep)
     errors, warnings = check(view, teams)
     if not errors:
-        errors += quality_errors(view, teams, path, patch, doc.get('author'))
+        # Привязка на том же слое, что и изменённое число. Повторная публикация текста оценку не продлевает.
+        by_slug = {t['slug']: t for t in teams}
+        scopes = {}
+        has_history = store.exists()
+        for field, value in patch:
+            if len(field) == 5 and field[2] == 'streams' and field[-1] in METRICS:
+                team = by_slug.get(field[1])
+                if not team or field[3] not in view['teams'][field[1]].get('streams', {}):
+                    continue
+                key = field[:-1] + (field[-1] + 'Sprint',)
+                entry = doc['teams'][field[1]]
+                specified = entry.get('streams', {}).get(field[3], {}).get(key[-1])
+                scope = team['sprintName'] if entry.get('dataHash') == build_mod.team_digest(team) else specified
+                if value is not None and has_history and scope != team['sprintName']:
+                    errors.append(f'[{field[1]}] {field[3]}: для оценки нужен актуальный снимок спринта')
+                if value is None or scope:
+                    scopes[key] = scope if value is not None else None
+                    if scope and value is not None:
+                        view['teams'][field[1]]['streams'][field[3]][key[-1]] = scope
+        # Метаданные оценок обновляются вместе с числом. Устаревший черновик без этих полей
+        # не может снять привязку уже сохранённой оценки.
+        scope_fields = {m + 'Sprint' for m in METRICS}
+        patch = [(k, v) for k, v in patch if len(k) != 5 or k[-1] not in scope_fields] + list(scopes.items())
+        errors += quality_errors(scoped_ratings(view, teams, path), teams, path, patch, doc.get('author'))
     if not keep:
         gone = sorted({f'{slug}:{k}' for slug, t in (merged.get('teams') or {}).items() for f in ('streams', 'rows')
                        for k in (t.get(f) or {}) if k not in ((view['teams'].get(slug) or {}).get(f) or {})})
@@ -416,7 +471,7 @@ def cmd_quality(args, cfg):
     path, draft = _paths(args, cfg)
     doc = read_doc(draft, required=True) if draft else (current_block(path) or {})
     goals = quality_mod.load(Path(path).parent / 'sprint-goals.json', {})
-    res = quality_mod.assess(doc, teams, goals, quality_mod.last_authors(path), team=args.team)
+    res = quality_mod.assess(scoped_ratings(doc, teams, path), teams, goals, quality_mod.last_authors(path), team=args.team)
     if args.json:
         print(json.dumps(quality_mod.to_json(res), ensure_ascii=False, indent=1))
     else:
@@ -545,7 +600,7 @@ def _collect_jobs(args, cfg):
             dirs = [d for d in dirs if interp_mod.needs_update(snap[slug], idoc, d['epic'])]
             if not dirs:
                 continue
-        remarks = interp_mod.open_remarks(idoc, slug)
+        remarks = interp_mod.open_remarks(idoc, slug, snap[slug].get('sprintName'))
         for d in dirs:     # слой 2: что говорили бизнесу раньше и замечания PO к итогу — в вопрос эксперту
             d['said'] = interp_mod.history(ipath, slug, d['epic'], 2)
             d['remarks'] = [r['text'] for r in remarks if r.get('epic') == d['epic']]
@@ -593,11 +648,49 @@ def cmd_collect(args, cfg):
     return EXIT_OK if all(d.get('status') in ('ok', 'no_directions') for d in docs) else EXIT_ERROR
 
 
+def edit_percentage(cfg, slug, epic, request):
+    metric = request.get('metric')
+    if metric not in METRICS or (metric == 'initiativeProgress' and epic == NO_EPIC):
+        raise ValueError('Неизвестный показатель направления.')
+    for key in ('value', 'expected'):
+        if key not in request or (request[key] is not None and
+                                  (type(request[key]) is not int or not 0 <= request[key] <= 100)):
+            raise ValueError('Введите целый процент от 0 до 100.')
+    path = cfg.business_data
+    store = layers_mod.Store(path)
+    with store.lock():
+        teams = ins.load_teams(cfg.data)
+        team = next((t for t in teams if t['slug'] == slug), {})
+        if team.get('sprintName') != request['sprint'] or epic not in interp_mod.sprint_epics(team):
+            raise ValueError('Спринт или направление изменились. Обновите отчёт.')
+        doc = scoped_ratings(current_block(path), teams, path) or {}
+        entry = doc.get('teams', {}).get(slug, {})
+        previous = entry.get('streams', {}).get(epic, {}).get(metric)
+        if previous != request['expected']:
+            raise ValueError('Оценка уже изменилась. Обновите отчёт перед сохранением.')
+        if not store.exists() and path.is_file():
+            original = read_doc(path)
+            patch, _, _, base, _ = store.plan(original)
+            store.record(patch, base, original.get('author'), original.get('generatedAt'))
+        base = store.latest()
+        prefix = ('teams', slug, 'streams', epic)
+        value = request['value']
+        patch = [(prefix + (metric,), value), (prefix + (metric + 'Sprint',), request['sprint'] if value is not None else None)]
+        if not entry.get('dataHash'):
+            patch.append((('teams', slug, 'dataHash'), build_mod.team_digest(team)))
+        revision = store.record(patch, base, interp_mod.PO)
+        store.write_block(store.materialize())
+    render(cfg)
+    return {'revision': revision, 'value': value}
+
+
 def edit_outcome(cfg, teams, slug, epic, request):
     """Запись редактора или направленная переработка одного итога экспертом команды."""
     import collect
     import uuid
 
+    if request.get('mode') == 'percentage':
+        return edit_percentage(cfg, slug, epic, request)
     path = interp_mod.path_for(cfg.business_data)
     team = next((t for t in teams if t['slug'] == slug), None)
     if not team or team.get('sprintName') != request['sprint'] or epic not in interp_mod.sprint_epics(team):

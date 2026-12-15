@@ -333,13 +333,59 @@ class InterpretTest(unittest.TestCase):
         self.assertEqual(['дейли 01.12 → партнёры шлют заказы сами'], w['reasoning'])
         self.assertIn('since', w['period'])
 
+    def test_legacy_percentage_uses_date_of_the_field(self):
+        path = self.ws.biz_file
+        st = business_mod.layers_mod.Store(path)
+        prefix = ('teams', self.slug, 'streams', self.e1)
+        self.team['burndown'] = {'start': '2026-12-02', 'end': '2026-12-16'}
+        with st.lock():
+            st.record([(prefix + ('readiness',), 95)], 0, 'PO', '2026-10-07T12:00:00+03:00')
+            st.record([(prefix + ('kr',), 'Текущая цель')], 1, 'PO', '2026-12-10T12:00:00+03:00')
+        def visible():
+            return business_mod.scoped_ratings(st.materialize(), [self.team], path)['teams'][self.slug]['streams'][self.e1]
+        self.assertNotIn('readiness', visible())
+        with st.lock():
+            st.record([(prefix + ('readiness',), 12)], 2, 'PO', '2026-12-11T12:00:00+03:00')
+        self.assertEqual(12, visible()['readiness'])
+
+    def test_percentages_follow_sprint_even_for_same_epic(self):
+        cfg = business_mod.ins.load_config(self.ws.config)
+        original_data = cfg.data.read_bytes()
+        request = {'mode': 'percentage', 'sprint': self.team['sprintName'], 'expected': None}
+        def edit(metric, value, **extra):
+            return business_mod.edit_percentage(cfg, self.slug, self.e1, dict(request, metric=metric, value=value, **extra))
+        def stream():
+            return self.page_team()['business']['streams'].get(self.e1, {})
+        edit('readiness', 0)
+        edit('initiativeProgress', 100)
+        self.assertEqual((0, 100), (stream()['readiness'], stream()['initiativeProgress']))
+        with self.assertRaisesRegex(ValueError, 'изменилась'):
+            edit('readiness', 90)
+        edit('readiness', None, expected=0)
+        self.assertNotIn('readiness', stream())
+        self.assertEqual(100, stream()['initiativeProgress'])
+        edit('readiness', 95)
+        self.assertEqual(original_data, cfg.data.read_bytes())
+        updated = json.dumps(self.team, ensure_ascii=False).replace(json.dumps(request['sprint'], ensure_ascii=False),
+                                                                   '"Следующий спринт"')
+        cfg.data.write_text(json.dumps([json.loads(updated), *self.ws.teams[1:]]))
+        business_mod.render(cfg)
+        self.assertNotIn('readiness', stream())
+        self.assertNotIn('initiativeProgress', stream())
+        with self.assertRaisesRegex(ValueError, 'Спринт'):
+            edit('initiativeProgress', 17, expected=100)
+
     def test_new_sprint_starts_clean(self):
         interp.from_answers(self.ws.teams, self.path, self.slug, self.answer(**{self.e1: {'business_effect': GOOD}}))
+        interp.remark(self.path, self.slug, self.e1, 'замечание прошлого спринта', 'PO',
+                      sprint=self.team['sprintName'])
         self.team['sprintName'] = 'Следующий спринт'
+        self.assertEqual([], interp.open_remarks(interp.current(self.path), self.slug, self.team['sprintName']))
         other = 'Партнёры видят статус заказа в личном кабинете без звонка в поддержку.'
         interp.from_answers(self.ws.teams, self.path, self.slug, self.answer(**{self.e2: {'business_effect': other}}))
         cur = interp.current(self.path)['teams'][self.slug]
         self.assertEqual('Следующий спринт', cur['sprint'])
+        self.assertEqual([], cur.get('remarks', []))
         self.assertEqual([self.e2], list(cur['directions']))
         self.assertEqual(GOOD, interp.history(self.path, self.slug, self.e1)[0]['summary'], 'прошлый итог — в истории')
 

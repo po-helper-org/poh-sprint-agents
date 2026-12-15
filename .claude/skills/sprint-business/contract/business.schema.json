@@ -219,6 +219,9 @@
           ],
           "description": "Sprint Goal по KR."
         },
+        "readinessSprint": { "type": "string", "minLength": 1 },
+        "initiativeProgressSprint": { "type": "string", "minLength": 1 },
+        "initiativeProgress": { "type": "integer", "minimum": 0, "maximum": 100 },
         "readiness": {
           "type": "integer",
           "minimum": 0,
