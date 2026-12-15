@@ -9,10 +9,11 @@ import re
 import sys
 import threading
 import unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import support  # noqa: F401
-from test_sprint_business import BizWorkspace, BUSINESS_DIR
+from test_sprint_business import BizWorkspace, BUSINESS_DIR, business_mod
 
 sys.path.insert(0, str(BUSINESS_DIR))
 import interpret as interp  # noqa: E402
@@ -39,6 +40,35 @@ class InterpretTest(unittest.TestCase):
 
     def page_team(self):
         return next(t for t in self.ws.page_teams_of(self.ws.biz_page) if t['slug'] == self.slug)
+
+    def test_editor_then_agent_revise_only_interpretation(self):
+        cfg = business_mod.ins.load_config(self.ws.config)
+        original_data = cfg.data.read_bytes()
+        manual = "Проверяем оформление заказа.\nБлокер: Замены QA нет."
+        request = {'mode': 'edit', 'text': manual, 'sprint': self.team['sprintName'],
+                   'expected': interp.outcome_version(self.team, self.e1, {})}
+        def edit(body):
+            return business_mod.edit_outcome(cfg, business_mod.ins.load_teams(cfg.data), self.slug, self.e1, body)
+
+        self.assertEqual(manual, edit(request)['text'])
+        with self.assertRaisesRegex(ValueError, 'Итог изменился'):
+            edit(dict(request, text='Чужой устаревший черновик'))
+        with self.assertRaisesRegex(ValueError, '600'):
+            edit(dict(request, text='я' * 601))
+        expert = mock.Mock()
+        expert.ask.return_value = (json.dumps({'summary': GOOD}), 'test')
+        with mock.patch.object(collect_mod, 'client_for', return_value=expert):
+            result = edit({'mode': 'revise', 'text': 'Убери фразу «Замены QA нет».',
+                           'who': 'Тимур', 'sprint': self.team['sprintName']})
+        self.assertIn(manual.splitlines()[0], expert.ask.call_args.args[1])
+        self.assertEqual(GOOD, result['text'])
+        row = self.page_team()['business']['interpretation'][self.e1]
+        self.assertEqual(GOOD, row['editedText'])
+        state = interp.current(self.path)['teams'][self.slug]
+        self.assertEqual('applied', state['remarks'][0]['state'])
+        self.assertEqual('po-' + self.slug, state['directions'][self.e1]['author'])
+        self.assertEqual(original_data, cfg.data.read_bytes())
+        self.assertFalse(self.ws.biz_file.exists())
 
     def test_answer_to_layer2_and_deck(self):
         """business_effect → «Итог спринта» на колоде с меткой «мнение агента»; язык трекера не проходит."""

@@ -122,6 +122,11 @@ def check_direction(slug, epic, d, team, stems=None):
         return [f'{where}: направления нет в спринте команды']
     if (d.get('basis') or {}).get('epicHash') != epic_hash(team, epic):
         errors.append(f'{where}: данные направления изменились (basis.epicHash) — перечитай факты и перепиши итог')
+    limit = 600 if d.get('edited') and d.get('author') == PO else 180
+    if not 1 <= len(d.get('summary') or '') <= limit:
+        errors.append(f'{where}: итог должен содержать от 1 до {limit} знаков')
+    if len(d.get('summary') or '') < 5 and not (d.get('edited') and d.get('author') == PO):
+        errors.append(f'{where}: итог короче 5 знаков')
     if d.get('author') == PO:
         return errors
     summary = d.get('summary') or ''
@@ -161,7 +166,12 @@ def validate_doc(doc):
 
 # ------------------------------------------------------------------ запись
 
-def write(teams, path, slug, entries, author, remark_updates=None, now=None):
+def outcome_version(team, epic, direction):
+    raw = json.dumps([team.get('sprintName'), epic_hash(team, epic), direction], sort_keys=True)
+    return hashlib.sha256(raw.encode()).hexdigest()[:24]
+
+
+def write(teams, path, slug, entries, author, remark_updates=None, now=None, expected=None, feedback=None):
     """Записать направления команды. entries: {эпик: {summary, next?, escalation?, basis{…}}}.
     → (ошибки, предупреждения, номер версии). Всё или ничего."""
     by_slug = {t['slug']: t for t in teams}
@@ -195,7 +205,9 @@ def write(teams, path, slug, entries, author, remark_updates=None, now=None):
                 d.pop('acceptedBy', None)
                 d.pop('acceptedAt', None)
             old = cur['directions'].get(epic) or {}
-            if old.get('status') == 'accepted' and d['author'] != PO \
+            if expected is not None and expected != outcome_version(team, epic, old):
+                return ['Итог изменился. Откройте актуальную строку и повторите правку.'], [], None
+            if expected is None and old.get('status') == 'accepted' and d['author'] != PO \
                     and (old.get('basis') or {}).get('epicHash') == epic_hash(team, epic) and epic not in open_for:
                 warnings.append(f'[{slug}] {epic}: итог принят PO, данные и замечаний нет — не переписан')
                 continue
@@ -204,6 +216,8 @@ def write(teams, path, slug, entries, author, remark_updates=None, now=None):
                 errors += errs
                 continue
             cur['directions'][epic] = d
+        if feedback:
+            remarks = [*remarks, feedback]
         for upd in remark_updates or []:
             r = next((x for x in remarks if x.get('id') == upd.get('id')), None)
             if r is None:
@@ -484,6 +498,9 @@ def attach(teams, doc, po_edits=None, path=None):
         dirs = cur.get('directions') or {}
         if cur.get('sprint') not in (None, '', team.get('sprintName')):
             dirs = {}
+        if path:
+            team['outcomeVersions'] = {epic: outcome_version(team, epic, dirs.get(epic) or {})
+                                       for epic in sprint_epics(team)}
         _proposed(team, dirs, doc, path, root, cache)
         if not dirs:
             continue
@@ -501,6 +518,10 @@ def attach(teams, doc, po_edits=None, path=None):
                            'stale': not fresh,
                            'why': why(team, epic, d, doc, path, _answer(root, (d.get('basis') or {}).get('answer'), cache),
                                       {f: w[:10] for f, w in po_fields.items()})}
+            if fresh and d.get('edited'):
+                marks[epic]['editedText'] = '\n'.join(filter(None, [d['summary'],
+                    'Дальше: ' + d['next'] if d.get('next') else '',
+                    'Блокер: ' + escalation_text(d['escalation']) if d.get('escalation') else '']))
             if not fresh:
                 continue
             st = streams.setdefault(epic, {})
